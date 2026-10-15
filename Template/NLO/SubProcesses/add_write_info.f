@@ -553,6 +553,19 @@ c     Fist set "safe" color info
          else if(icolalt(1,ida(2))-icolalt(2,ida(1)).eq.0) then
             icolalt(1,i) = icolalt(1,ida(1))
             icolalt(2,i) = icolalt(2,ida(2))
+         else if(icolalt(1,ida(1)).gt.0.and.icolalt(1,ida(2)).gt.0.and.
+     $           icolalt(2,ida(1)).eq.0.and.icolalt(2,ida(2)).eq.0) then
+c     Two triplets -> colour sextet (e.g. six3 -> t t). Same convention
+c     as the LO addmothers.f (elim_indices) and Pythia8: the second
+c     triplet index is stored as a negative anticolour tag.
+            icolalt(1,i) = icolalt(1,ida(1))
+            icolalt(2,i) = -icolalt(1,ida(2))
+         else if(icolalt(2,ida(1)).gt.0.and.icolalt(2,ida(2)).gt.0.and.
+     $           icolalt(1,ida(1)).eq.0.and.icolalt(1,ida(2)).eq.0) then
+c     Two antitriplets -> colour antisextet (e.g. six3~ -> t~ t~): the
+c     second antitriplet index is stored as a negative colour tag.
+            icolalt(1,i) = -icolalt(2,ida(2))
+            icolalt(2,i) = icolalt(2,ida(1))
          else if(jpart(6,i).ge.3) then ! Don't need to match
             icolalt(1,i) = icolalt(1,ida(1))+icolalt(1,ida(2))
             icolalt(2,i) = icolalt(2,ida(1))+icolalt(2,ida(2))
@@ -984,6 +997,51 @@ c The following works only if i_fks is always greater than j_fks.
             jpart(5,i_fks)=0
             jpart(4,j_fks)=0
             jpart(5,j_fks)=0
+         elseif (abs(j_part).eq.6.and.i_part.eq.8) then ! S6 > S6 g
+c A colour sextet (or antisextet) carries two colour lines of the
+c SAME kind (color_amp.py::color_flow_decomposition, Pythia8 and LO
+c addmothers.f convention):
+c   sextet     (c1,-c2): two colours c1 and c2,
+c   antisextet (-a2,a1): two anticolours a1 and a2.
+c Radiating a gluon (final state only; ISR off a sextet is trapped in
+c xmcsubt) hands ONE of the two lines to the gluon, which also gets a
+c new line lc+1 that replaces it in the daughter sextet. Which line is
+c handed over has no preference, so pick it with a coin flip, as in
+c the g -> g g branch above. (A first version treated the sextet like
+c a gluon (colour, anticolour) and gave the gluon a negative tag in
+c half of the cases, which Pythia8 rejects in
+c ResonanceDecays::pickColours.)
+            if(jpart(4,imother).gt.0 .and. jpart(5,imother).lt.0)then
+c     sextet (c1,-c2)
+               if (ran2().gt.0.5d0) then ! gluon takes c1
+                  jpart(4,i_fks)=jpart(4,imother)
+                  jpart(5,i_fks)=lc+1
+                  jpart(4,j_fks)=lc+1
+                  jpart(5,j_fks)=jpart(5,imother)
+               else                      ! gluon takes c2
+                  jpart(4,i_fks)=-jpart(5,imother)
+                  jpart(5,i_fks)=lc+1
+                  jpart(4,j_fks)=jpart(4,imother)
+                  jpart(5,j_fks)=-(lc+1)
+               endif
+            elseif(jpart(4,imother).lt.0.and.jpart(5,imother).gt.0)then
+c     antisextet (-a2,a1)
+               if (ran2().gt.0.5d0) then ! gluon takes a1
+                  jpart(4,i_fks)=lc+1
+                  jpart(5,i_fks)=jpart(5,imother)
+                  jpart(4,j_fks)=jpart(4,imother)
+                  jpart(5,j_fks)=lc+1
+               else                      ! gluon takes a2
+                  jpart(4,i_fks)=lc+1
+                  jpart(5,i_fks)=-jpart(4,imother)
+                  jpart(4,j_fks)=-(lc+1)
+                  jpart(5,j_fks)=jpart(5,imother)
+               endif
+            else
+               write (*,*) 'Error #15 in fill_icolor_H',
+     &              jpart(4,imother),jpart(5,imother)
+               stop
+            endif
          else
             write (*,*) 'Error #1 in fill_icolor_H',i_part,j_part
             stop

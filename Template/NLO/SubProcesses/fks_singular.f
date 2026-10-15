@@ -5609,8 +5609,12 @@ c go->gog splitting
          ap(1) = CA * (1d0+z**2)
          ap(2) = 0d0
 
-      elseif(abs(col1).eq.3.or.ch1.ne.0d0)then
-c sq->sqg splitting
+      elseif(abs(col1).eq.3.or.abs(col1).eq.6.or.ch1.ne.0d0)then
+c sq->sqg splitting (also covers any other massive colour-triplet or
+c -sextet scalar radiating a gluon: the kernel is 2*CF*z regardless of
+c representation, since the Casimir enters as an overall factor and is
+c rescaled by the caller when col1 is not a plain triplet, e.g. a
+c colour sextet -- see xmcsubt's is_sxt_emit handling)
          ap(1) = 2d0 * CF * z
          ap(2) = 2d0 * ch1**2 * z
 
@@ -6725,7 +6729,7 @@ c      include "fks.inc"
       double precision pi
       parameter (pi=3.1415926535897932385d0)
 
-      double precision c(0:1),gamma(0:1),gammap(0:1),gamma_ph,gammap_ph
+      double precision c(0:2),gamma(0:2),gammap(0:2),gamma_ph,gammap_ph
       common/fks_colors/c,gamma,gammap,gamma_ph,gammap_ph
       double precision c_used, gamma_used, gammap_used
       double precision p_born(0:3,nexternal-1)
@@ -6916,6 +6920,8 @@ c type of the leg
                   aj=0
                elseif(abs(particle_type(i)).eq.3) then
                   aj=1
+               elseif(abs(particle_type(i)).eq.6) then
+                  aj=2
                else
                   aj=-1
                endif
@@ -7198,6 +7204,8 @@ C skip what we don't need
                      aj=0
                   elseif(abs(particle_type(i)).eq.3) then
                      aj=1
+                  elseif(abs(particle_type(i)).eq.6) then
+                     aj=2
                   else
                      aj=-1
                   endif
@@ -7552,7 +7560,7 @@ c      include "fks.inc"
       include 'q_es.inc'
       double precision p(0:3,nexternal),xmu2,double,single
       logical fksprefact
-      double precision c(0:1),gamma(0:1),gammap(0:1),gamma_ph,gammap_ph
+      double precision c(0:2),gamma(0:2),gammap(0:2),gamma_ph,gammap_ph
       common/fks_colors/c,gamma,gammap,gamma_ph,gammap_ph
       double precision p_born(0:3,nexternal-1)
       common/pborn/p_born
@@ -7626,6 +7634,8 @@ c QCD Born terms
              aj=0
           elseif(abs(particle_type(i)).eq.3) then
              aj=1
+          elseif(abs(particle_type(i)).eq.6) then
+             aj=2
           endif
           if(pmass(i).eq.ZERO)then
             contr2=contr2-c(aj)
@@ -7755,11 +7765,11 @@ c
       use mint_module
       implicit none
       
-      double precision CA,CF, PI
-      parameter (CA=3d0,CF=4d0/3d0)
+      double precision CA,CF,C6, PI
+      parameter (CA=3d0,CF=4d0/3d0,C6=10d0/3d0)
       parameter (pi=3.1415926535897932385d0)
 
-      double precision c(0:1),gamma(0:1),gammap(0:1),gamma_ph,gammap_ph
+      double precision c(0:2),gamma(0:2),gammap(0:2),gamma_ph,gammap_ph
       common/fks_colors/c,gamma,gammap,gamma_ph,gammap_ph
 
       double precision beta0,ren_group_coeff
@@ -7876,10 +7886,13 @@ c Particle types (=color) of i_fks, j_fks and fks_mother
 
       c(0)=CA
       c(1)=CF
+      c(2)=C6
       gamma(0)=( 11d0*CA-2d0*Nf )/6d0
       gamma(1)=CF*3d0/2d0
+      gamma(2)=2d0*C6
       gammap(0)=( 67d0/9d0 - 2d0*PI**2/3d0 )*CA - 23d0/18d0*Nf
       gammap(1)=( 13/2d0 - 2d0*PI**2/3d0 )*CF
+      gammap(2)=0d0
 C photon-related factors
       gamma_ph=0d0
       do i = 1, nint(nf)
