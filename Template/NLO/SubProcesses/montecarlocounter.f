@@ -6,7 +6,8 @@
       include 'nFKSconfigs.inc'
 c Nexternal is the number of legs (initial and final) al NLO, while max_bcol
 c is the number of color flows at Born level
-      integer i,j,k,l,k0,mothercol(2),i1(2)
+      integer i,j,k,l,k0,mothercol(2),i1(2),j_alt
+      logical match1,match2
       integer idup(nexternal-1,maxproc)
       integer mothup(2,nexternal-1,maxproc)
       integer icolup(2,nexternal-1,max_bcol)
@@ -166,8 +167,21 @@ c colour (1) with anticolour (i1(2)), and anticolour (2) with colour (i1(1))
                do l=1,2
 c Loop over colour and anticolour of father
                   found=.false.
-                  if( ICOLUP(i1(l),j,i).eq.mothercol(l) .and.
-     &                ICOLUP(i1(l),j,i).ne.0 ) then
+                  j_alt=3-i1(l)
+                  match1 = ICOLUP(i1(l),j,i).ne.0 .and.
+     &                     abs(ICOLUP(i1(l),j,i)).eq.abs(mothercol(l))
+c A colour sextet stores one of its two (same-type) colour indices with
+c a flipped slot and a negative sign (see color_amp.py,
+c color_flow_decomposition): recover the genuine connection by also
+c trying the other slot of j, magnitude-only, whenever the flip marker
+c (a negative value on either side) shows one of the two ends is a
+c sextet index recorded this way.
+                  match2 = ICOLUP(j_alt,j,i).ne.0 .and.
+     &                     abs(ICOLUP(j_alt,j,i)).eq.abs(mothercol(l))
+     &                     .and.
+     &                     (mothercol(l).lt.0 .or.
+     &                      ICOLUP(j_alt,j,i).lt.0)
+                  if( match1 .or. match2 ) then
 c When ICOLUP(i1(l),j,i) = mothercol(l), the colour (if i1(l)=1) or
 c the anticolour (if i1(l)=2) of particle j is connected to the
 c colour (if l=1) or the anticolour (if l=2) of the father
@@ -284,7 +298,8 @@ c
           if( ipart.eq.fksfather .or.
      #        ipart.le.0 .or. ipart.gt.nexternal-1 .or.
      #        ( abs(particle_type(ipart)).ne.3 .and.
-     #          particle_type(ipart).ne.8 ) )then
+     #          particle_type(ipart).ne.8 .and.
+     #          abs(particle_type(ipart)).ne.6 ) )then
             write(*,*)'Error #2 in check_mc_matrices',i,ipart,
      #  particle_type(ipart)
             stop
@@ -1040,10 +1055,19 @@ c Particle types (=color) of i_fks, j_fks and fks_mother
       double precision pi
       parameter(pi=3.1415926535897932384626433d0)
 
-      double precision vcf,vtf,vca
+      double precision vcf,vtf,vca,vc6
       parameter (vcf=4d0/3d0)
       parameter (vtf=1d0/2d0)
       parameter (vca=3d0)
+c Quadratic Casimir of the 6 of SU(3):  C_6 = (N-1)(N+2)/N = 10/3.
+c Cross-check via C_2(R) d(R) = T(R) d(G):  (10/3)*6 = 20 = (5/2)*8.
+c Note C_6/C_F = 5/2, i.e. a sextet radiates 2.5 times more than a triplet.
+      parameter (vc6=10d0/3d0)
+c .true. when the emitter of the MC branching is in the 6 of SU(3)
+      logical is_sxt_emit
+c one-shot flag for the shower-consistency warning
+      logical sxt_warned
+      data sxt_warned /.false./
 
       logical first_MCcnt_call,is_pt_hard
       common/cMCcall/first_MCcnt_call,is_pt_hard
@@ -1102,6 +1126,50 @@ c Check ileg, and special case for PYTHIA6PT
       if(ileg.gt.2.and.shower_mc.eq.'PYTHIA6PT')then
          write(*,*)'FSR not allowed when matching PY6PT'
          stop
+      endif
+
+c ----------------------------------------------------------------------
+c Colour-sextet emitter identification.
+c For FSR (ileg>=3) the emitter of the MC branching is the FKS mother;
+c for ISR (ileg<=2) it is the incoming leg j_fks.
+c ----------------------------------------------------------------------
+      if(ileg.ge.3)then
+         is_sxt_emit=abs(m_type).eq.6
+      else
+         is_sxt_emit=abs(j_type).eq.6
+      endif
+c A colour sextet is not a parton in the proton: ISR off a sextet is not
+c a physical configuration, so trap it rather than produce a number.
+      if(is_sxt_emit.and.ileg.le.2)then
+         write(*,*)'xmcsubt: colour-sextet initial-state leg',ileg,j_type
+         stop
+      endif
+c ileg=4 is the MASSLESS outgoing branch. Any collider-relevant sextet is
+c massive, so reaching this means the mass was not set in the model.
+      if(is_sxt_emit.and.ileg.eq.4)then
+         write(*,*)'xmcsubt: massless colour sextet (ileg=4)',m_type
+         stop
+      endif
+c ----------------------------------------------------------------------
+c CONSISTENCY WARNING. The MC counterterm is by construction the O(as)
+c expansion of the SHOWER'S OWN first-emission probability. The sextet
+c counterterm below is correct ONLY if the shower actually radiates off
+c the sextet with the Casimir C_6. Stock PYTHIA8 (8.317) radiates off
+c only one of the sextet's two colour lines, with C_F (total 4/3 instead
+c of 10/3), so with an unmodified PYTHIA8 this subtracts from R
+c something the shower only partly puts back: the O(as) sextet radiation
+c pattern is then not NLO accurate, and neither check_poles nor the pole
+c cancellation will flag it. The shower must radiate off both lines,
+c with C_6/2 each (as for the two ends of a gluon) and the scalar kernel.
+c ----------------------------------------------------------------------
+      if(is_sxt_emit.and..not.sxt_warned)then
+         sxt_warned=.true.
+         write(*,*)'==================================================='
+         write(*,*)'xmcsubt: colour-sextet MC counterterm ACTIVE.'
+         write(*,*)'Valid only with a shower that radiates off the'
+         write(*,*)'sextet with C_6=10/3. Stock ',shower_mc
+         write(*,*)'radiates off only one of the two colour lines.'
+         write(*,*)'==================================================='
       endif
 
 c New or standard MC@NLO formulation
@@ -1302,12 +1370,46 @@ c
                      xkernazi(1:2)=prefact*xfact*xjac(npartner)*Q(1:2)/xi(npartner)
                   endif
                endif
+            elseif(abs(i_type).eq.6)then
+c ====================================================================
+c g -> Phi_6 Phi_6^*   (gluon splitting to a colour-sextet scalar pair)
+c
+c THE MC COUNTERTERM IS IDENTICALLY ZERO. Three independent reasons,
+c any one of which is sufficient:
+c
+c 1. FKS requires i_fks to be massless -- there is no singularity to
+c    subtract otherwise. A sextet scalar at any collider-relevant mass
+c    can never be i_fks, so this branch is unreachable for a correctly
+c    generated process. (xmcsubtME enforces the same restriction.)
+c
+c 2. C_MC is BY DEFINITION the O(as) expansion of the shower's own
+c    first-emission probability. No general-purpose shower branches
+c    g -> sextet pair: there is nothing for the counterterm to cancel
+c    against.
+c
+c 3. The real-emission contribution g -> Phi6 Phi6* has no soft
+c    singularity (the emitted objects are scalars) and its collinear
+c    singularity is regulated by m_6. It is finite and belongs
+c    entirely to the H-events.
+c
+c DO NOT "FILL THIS IN". A non-zero kernel here would subtract from R
+c something the shower never regenerates, so the +int(C_MC) added to
+c the S-events would not cancel: the NLO cross section would simply be
+c wrong. Because the mismatch sits in the HARD region, neither
+c check_poles nor the soft/collinear tests would catch it.
+c ====================================================================
+               xkern(1:2)=0d0
+               xkernazi(1:2)=0d0
             else
                write(*,*)'Error 1 in xmcsubt: unknown particle type'
                write(*,*)i_type
                stop
             endif
-            elseif( (ileg.ge.3 .and. (abs(m_type).eq.3.or.(m_type.eq.1.and.dabs(ch_m).gt.tiny))) .or.
+c is_sxt_emit added so that a colour-sextet mother (m_type=+-6) reaches
+c this branch. Without it m_type=+-6 satisfies neither guard and control
+c falls through to 'Error 3 in xmcsubt' and stop.
+            elseif( is_sxt_emit .or.
+     &              (ileg.ge.3 .and. (abs(m_type).eq.3.or.(m_type.eq.1.and.dabs(ch_m).gt.tiny))) .or.
      &              (ileg.le.2 .and. (abs(j_type).eq.3.or.(j_type.eq.1.and.dabs(ch_j).gt.tiny))) )then
                if(abs(i_type).eq.3.or.(i_type.eq.1.and.dabs(ch_i).gt.tiny))then
 c q->gq, q->aq, e->ae (icode=3)
@@ -1375,6 +1477,16 @@ c q->qg, q->qa, sq->sqg, sq->sqa, e->ea (icode=4)
 c
                elseif(ileg.eq.3)then
                   N_p=1
+c A colour sextet carries TWO colour lines (both ICOLUP slots non-zero;
+c cf. notagluon in set_mc_matrices). set_mc_matrices therefore returns
+c two colour partners for it, and the partner loop in xmcsubt_wrap calls
+c this kernel once per partner. N_p=2 splits the kernel evenly over the
+c two ends, exactly as it does for a gluon father:
+c     2 partners * (1/2) * C_6  =  C_6            (correct)
+c     2 partners *   1   * C_6  =  2*C_6          (WRONG, factor 2 too big)
+c (The soft test does not give R/C_MC -> 1 for a massive emitter; the
+c ratio found for a sextet is the same as for a top quark in g g > t t~.)
+                  if(is_sxt_emit)N_p=2
                   if(non_limit)then
                      xfact=(2-(1-x)*(1-(kn0/kn)*yj))/kn*knbar*(1-x)*(1-yj)
                      prefact=2/(s*N_p)
@@ -1387,6 +1499,27 @@ c
                      else
                         call AP_reduced_SUSY(j_type,i_type,ch_m,ch_i,one,z(npartner),ap)
                      endif
+c --------------------------------------------------------------------
+c Colour-sextet emitter: Phi6 -> Phi6 g.
+c
+c AP_reduced_SUSY returns the massive-SCALAR kernel
+c     P(z) = 2 C_F z          (the 1/(1-z) is applied just below)
+c built with the FUNDAMENTAL Casimir. A colour-sextet scalar has exactly
+c the same Lorentz structure as a squark -- a scalar has no spin to
+c correlate -- so collinear factorisation says only the Casimir changes:
+c     C_F = 4/3  ->  C_6 = (N-1)(N+2)/N = 10/3,   ratio 5/2.
+c Soft-limit cross-check (soft emission is spin-blind):
+c     P_{S->Sg} -> C_R 2/(1-z)  =  lim P_{Q->Qg}  ok
+c
+c ONLY the QCD component ap(1) is rescaled. ap(2) is the QED kernel, set
+c by the electric charge of the diquark (an independent quantum number:
+c Phi_{1,4/3} carries Q=4/3). Rescaling it by 5/2 would corrupt the QED
+c counterterm.
+c
+c Rescaling here rather than inside AP_reduced_SUSY keeps the squark/SUSY
+c behaviour of that shared routine untouched.
+c --------------------------------------------------------------------
+                     if(is_sxt_emit)ap(1)=ap(1)*(vc6/vcf)
                      ap(1:2)=ap(1:2)/(1-z(npartner))
                      xkern(1:2)=prefact*xfact*xjac(npartner)*ap(1:2)/xi(npartner)
                   endif
@@ -2951,12 +3084,16 @@ C check if any extra_cnt is needed
            wgt1(1) = ans_cnt(1,iord)
            wgt1(2) = ans_cnt(2,iord)
         endif
-        if (abs(m_type).eq.3.or.dabs(ch_m).gt.0d0) wgt1(2) = czero
+c A scalar mother (e.g. a colour sextet) has no polarisation to
+c correlate, exactly like a colour triplet: treat it the same way.
+        if (abs(m_type).eq.3.or.abs(m_type).eq.6.or.
+     &      dabs(ch_m).gt.0d0) wgt1(2) = czero
         born(iord) = dble(wgt1(1))
         borntilde(iord) = wgt1(2)
         do iamp=1, amp_split_size
           amp_split_born(iamp,iord) = dble(amp_split_cnt(iamp,1,iord))
-          if (abs(m_type).eq.3.or.dabs(ch_m).gt.0d0) then
+          if (abs(m_type).eq.3.or.abs(m_type).eq.6.or.
+     &        dabs(ch_m).gt.0d0) then
             amp_split_borntilde(iamp,iord) = czero
           else
             amp_split_borntilde(iamp,iord) = amp_split_cnt(iamp,2,iord)
@@ -3011,7 +3148,11 @@ c Insert the extra factor due to Madgraph convention for polarization vectors
             enddo
          enddo
       elseif(ileg.eq.3.or.ileg.eq.4)then
-         if((abs(j_type).eq.3.or.ch_j.ne.0d0).and.
+c This branch is the trivial (no polarisation correlation) case for
+c any j_fks/mother that isn't itself a spin-1 gauge boson (branch B,
+c below, covers gluon/photon mothers). A colour sextet field is never
+c a gauge boson, so treat it the same way as a colour triplet here.
+         if((abs(j_type).eq.3.or.abs(j_type).eq.6.or.ch_j.ne.0d0).and.
      &     (i_type.eq.8.or.i_type.eq.1).and.
      &     ch_i.eq.0d0)then
             do iord=1, nsplitorders

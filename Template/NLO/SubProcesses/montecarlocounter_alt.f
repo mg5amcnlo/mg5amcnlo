@@ -5,7 +5,8 @@
       include "born_nhel.inc"
 c Nexternal is the number of legs (initial and final) al NLO, while max_bcol
 c is the number of color flows at Born level
-      integer i,j,k,l,k0,mothercol(2),i1(2)
+      integer i,j,k,l,k0,mothercol(2),i1(2),j_alt
+      logical match1,match2
       integer idup(nexternal-1,maxproc)
       integer mothup(2,nexternal-1,maxproc)
       integer icolup(2,nexternal-1,max_bcol)
@@ -134,8 +135,21 @@ c colour (1) with anticolour (i1(2)), and anticolour (2) with colour (i1(1))
                do l=1,2
 c Loop over colour and anticolour of father
                   found=.false.
-                  if( ICOLUP(i1(l),j,i).eq.mothercol(l) .and.
-     &                ICOLUP(i1(l),j,i).ne.0 ) then
+                  j_alt=3-i1(l)
+                  match1 = ICOLUP(i1(l),j,i).ne.0 .and.
+     &                     abs(ICOLUP(i1(l),j,i)).eq.abs(mothercol(l))
+c A colour sextet stores one of its two (same-type) colour indices with
+c a flipped slot and a negative sign (see color_amp.py,
+c color_flow_decomposition): recover the genuine connection by also
+c trying the other slot of j, magnitude-only, whenever the flip marker
+c (a negative value on either side) shows one of the two ends is a
+c sextet index recorded this way.
+                  match2 = ICOLUP(j_alt,j,i).ne.0 .and.
+     &                     abs(ICOLUP(j_alt,j,i)).eq.abs(mothercol(l))
+     &                     .and.
+     &                     (mothercol(l).lt.0 .or.
+     &                      ICOLUP(j_alt,j,i).lt.0)
+                  if( match1 .or. match2 ) then
 c When ICOLUP(i1(l),j,i) = mothercol(l), the colour (if i1(l)=1) or
 c the anticolour (if i1(l)=2) of particle j is connected to the
 c colour (if l=1) or the anticolour (if l=2) of the father
@@ -254,7 +268,8 @@ c
           if( ipart.eq.fksfather .or.
      #        ipart.le.0 .or. ipart.gt.nexternal-1 .or.
      #        ( abs(particle_type(ipart)).ne.3 .and.
-     #          particle_type(ipart).ne.8 ) )then
+     #          particle_type(ipart).ne.8 .and.
+     #          abs(particle_type(ipart)).ne.6 ) )then
             write(*,*)'Error #2 in check_mc_matrices',i,ipart,
      #  particle_type(ipart)
             stop
@@ -1433,10 +1448,15 @@ C check if any extra_cnt is needed
            wgt1(1) = ans_cnt(1,iord)
            wgt1(2) = ans_cnt(2,iord)
           endif
-          if (abs(m_type).eq.3.or.dabs(ch_m).gt.0d0) wgt1(2) = czero
+c This is the trivial (no polarisation correlation) case for any
+c mother that isn't itself a spin-1 gauge boson. A colour sextet
+c field is never a gauge boson, so treat it like a colour triplet.
+          if (abs(m_type).eq.3.or.abs(m_type).eq.6.or.
+     &        dabs(ch_m).gt.0d0) wgt1(2) = czero
           borntilde(iord) = wgt1(2)
           do iamp=1, amp_split_size
-            if (abs(m_type).eq.3.or.dabs(ch_m).gt.0d0) then
+            if (abs(m_type).eq.3.or.abs(m_type).eq.6.or.
+     &          dabs(ch_m).gt.0d0) then
               amp_split_borntilde(iamp,iord) = czero
             else
               amp_split_borntilde(iamp,iord) = amp_split_cnt(iamp,2,iord)
@@ -1489,7 +1509,11 @@ c Insert the extra factor due to Madgraph convention for polarization vectors
            enddo
         enddo
       elseif(ileg.eq.3.or.ileg.eq.4)then
-         if((abs(j_type).eq.3.or.ch_j.ne.0d0).and.
+c This branch is the trivial (no polarisation correlation) case for
+c any j_fks/mother that isn't itself a spin-1 gauge boson (branch B,
+c below, covers gluon/photon mothers). A colour sextet field is never
+c a gauge boson, so treat it the same way as a colour triplet here.
+         if((abs(j_type).eq.3.or.abs(j_type).eq.6.or.ch_j.ne.0d0).and.
      &     (i_type.eq.8.or.i_type.eq.1).and.
      &     ch_i.eq.0d0)then
             do iord=1, nsplitorders
