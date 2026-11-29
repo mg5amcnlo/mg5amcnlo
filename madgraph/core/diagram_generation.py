@@ -2134,6 +2134,8 @@ class MultiProcess(base_objects.PhysicsObject):
                                  process_definition.get('forbidden_s_channels'),
                               'forbidden_particles': \
                                  process_definition.get('forbidden_particles'),
+                              'particle_count_constraints': \
+                                 process_definition.get('particle_count_constraints'),
                               'is_decay_chain': \
                                  process_definition.get('is_decay_chain'),
                               'overall_orders': \
