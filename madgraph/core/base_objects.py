@@ -3171,6 +3171,22 @@ class Process(PhysicsObject):
                 if i <= 0:
                     raise self.PhysicsObjectError("Forbidden particles should have a positive PDG code" % str(value))
 
+        if name == 'particle_count_constraints':
+            if not isinstance(value, list):
+                raise self.PhysicsObjectError("%s is not a valid list" % str(value))
+            for constraint in value:
+                if not isinstance(constraint, tuple) or len(constraint) != 4:
+                    raise self.PhysicsObjectError(
+                        "%s is not a valid particle multiplicity constraint" % str(constraint))
+                cname, ids, operator, number = constraint
+                if not isinstance(cname, str) or \
+                        not isinstance(ids, tuple) or \
+                        not all(isinstance(pid, int) for pid in ids) or \
+                        operator not in ['<', '<=', '>', '>='] or \
+                        not isinstance(number, int):
+                    raise self.PhysicsObjectError(
+                        "%s is not a valid particle multiplicity constraint" % str(constraint))
+
         if name == 'perturbation_couplings':
             if not isinstance(value, list):
                 raise self.PhysicsObjectError("%s is not a valid list" % str(value))

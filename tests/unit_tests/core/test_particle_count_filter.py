@@ -93,6 +93,14 @@ class ParticleCountFilterTest(unittest.TestCase):
         self.assertEqual(self.keep(('boson', (22, 23), '>=', 1)),
                          self.diagrams)
 
+    def test_invalid_constraint_is_rejected(self):
+        process = base_objects.Process()
+        for wrong in ['z>=1', ('z', (23,), '==', 1), ('z', (23,), '>=', '1'),
+                      ('z', [23], '>=', 1), ('z', (23,), '>=', 1, 2)]:
+            self.assertFalse(process.set('particle_count_constraints', [wrong]))
+        self.assertTrue(process.set('particle_count_constraints',
+                                    [('z', (23,), '>=', 1)]))
+
     def test_loop_cut_legs_are_not_counted_twice(self):
         # In loop-induced generation the cut propagator is represented by two
         # external legs flagged loop_line; it counts as a single line.
