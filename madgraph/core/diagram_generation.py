@@ -951,6 +951,10 @@ class Amplitude(base_objects.PhysicsObject):
         #      2*(number of lines) = (number of vertex legs) + (external legs)
         multiplicity = {}
         for leg in self.get('process').get('legs'):
+            if leg.get('loop_line'):
+                # L-cut legs stand for a single loop propagator, not for an
+                # external line: they must not be counted here.
+                continue
             pid = abs(leg.get('id'))
             multiplicity[pid] = multiplicity.get(pid, 0) + 1
 

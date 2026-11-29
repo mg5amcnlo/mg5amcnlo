@@ -28,6 +28,12 @@ def _leg(pid):
                              'from_group': False})
 
 
+def _loop_leg(pid):
+    leg = _leg(pid)
+    leg.set('loop_line', True)
+    return leg
+
+
 def _diagram(*vertex_legs):
     """Build a synthetic diagram from the particle ids of each vertex legs."""
     vertices = [base_objects.Vertex({'id': 1,
@@ -86,3 +92,22 @@ class ParticleCountFilterTest(unittest.TestCase):
         # photon or Z line
         self.assertEqual(self.keep(('boson', (22, 23), '>=', 1)),
                          self.diagrams)
+
+    def test_loop_cut_legs_are_not_counted_twice(self):
+        # In loop-induced generation the cut propagator is represented by two
+        # external legs flagged loop_line; it counts as a single line.
+        legs = base_objects.LegList([
+            _leg(11), _leg(-11), _leg(13), _leg(-13),
+            _loop_leg(23), _loop_leg(-23)])
+        process = base_objects.Process({'legs': legs})
+        diagram = _diagram([11, -11, 23], [13, -13, -23])
+        amplitude = diagram_generation.Amplitude(
+            {'process': process,
+             'diagrams': base_objects.DiagramList([diagram]),
+             'has_mirror_process': False})
+        process.set('particle_count_constraints', [('z', (23,), '>=', 2)])
+        self.assertEqual(list(amplitude.apply_particle_count_constraints(
+            base_objects.DiagramList([diagram]))), [])
+        process.set('particle_count_constraints', [('z', (23,), '>=', 1)])
+        self.assertEqual(list(amplitude.apply_particle_count_constraints(
+            base_objects.DiagramList([diagram]))), [diagram])
