@@ -1669,6 +1669,7 @@ class ProcessTest(unittest.TestCase):
         goal = goal + "    \'forbidden_onsh_s_channels\': [],\n"
         goal = goal + "    \'forbidden_s_channels\': [],\n"
         goal = goal + "    \'forbidden_particles\': [],\n"
+        goal = goal + "    \'particle_count_constraints\': [],\n"
         goal = goal + "    \'is_decay_chain\': False,\n"
         goal = goal + "    \'decay_chains\': [],\n"
         goal = goal + "    \'legs_with_decays\': %s,\n" % repr(self.myleglist)
@@ -2160,6 +2161,7 @@ class ProcessDefinitionTest(unittest.TestCase):
         goal = goal + "    \'forbidden_onsh_s_channels\': [],\n"
         goal = goal + "    \'forbidden_s_channels\': [],\n"
         goal = goal + "    \'forbidden_particles\': [],\n"
+        goal = goal + "    \'particle_count_constraints\': [],\n"
         goal = goal + "    \'is_decay_chain\': False,\n"
         goal = goal + "    \'decay_chains\': [],\n"
         goal = goal + "    \'perturbation_couplings\': [],\n"

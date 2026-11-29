@@ -3253,7 +3253,8 @@ class Process(PhysicsObject):
                 'constrained_orders',
                 'model', 'id', 'required_s_channels', 
                 'forbidden_onsh_s_channels', 'forbidden_s_channels',
-                'forbidden_particles', 'is_decay_chain', 'decay_chains',
+                'forbidden_particles', 'particle_count_constraints',
+                'is_decay_chain', 'decay_chains',
                 'legs_with_decays', 'perturbation_couplings', 'has_born', 
                 'NLO_mode', 'split_orders', 'born_sq_orders']
 
@@ -3612,6 +3613,17 @@ class Process(PhysicsObject):
             for forb_id in self['forbidden_particles']:
                 forbpart = self['model'].get('particle_dict')[forb_id]
                 mystr = mystr + forbpart.get_name()
+
+        # Check for particle multiplicity constraints
+        if self['particle_count_constraints'] and forbid:
+            mystr = mystr + '_cnt_'
+            mystr = mystr + '_'.join(
+                '%s%s%s' % (name,
+                            {'<': 'lt', '<=': 'le', '>': 'gt',
+                             '>=': 'ge'}.get(operator, operator),
+                            value)
+                for name, ids, operator, value in
+                    self['particle_count_constraints'])
 
         # Replace '~' with 'x'
         mystr = mystr.replace('~', 'x')
