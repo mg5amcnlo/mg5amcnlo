@@ -982,7 +982,7 @@ class Amplitude(base_objects.PhysicsObject):
                 nb_removed += 1
 
         if nb_removed:
-            logger.warning('Particle multiplicity filter removed %s diagram(s) for this subprocess.' % nb_removed)
+            logger.debug('Particle multiplicity filter removed %s diagram(s) for this subprocess.' % nb_removed)
 
         return new_diag_list
 
