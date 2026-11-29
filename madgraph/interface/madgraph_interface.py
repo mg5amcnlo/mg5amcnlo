@@ -1179,8 +1179,11 @@ class CheckValidForCmd(cmd.CheckCmd):
         """ check the validity of the string given to describe a format """
 
         # Multiplicity constraints of the forbidden list contain '>' operators
-        # which must not be counted as process separators.
-        process = self._particle_count_constraint.sub(' ', process)
+        # which must not be counted as process separators. They can only be
+        # present after the '/', so leave the process arrows untouched.
+        if '/' in process:
+            head, tail = process.split('/', 1)
+            process = head + '/' + self._particle_count_constraint.sub(' ', tail)
 
         #check balance of paranthesis
         if process.count('(') != process.count(')'):
