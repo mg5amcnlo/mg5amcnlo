@@ -3063,6 +3063,9 @@ class Process(PhysicsObject):
         self['forbidden_onsh_s_channels'] = []
         self['forbidden_s_channels'] = []
         self['forbidden_particles'] = []
+        # Multiplicity constraints on the diagrams, from the process syntax
+        # '/ a z0>=1 zt<=1' (list of (name, ids, operator, value) tuples).
+        self['particle_count_constraints'] = []
         self['is_decay_chain'] = False
         self['overall_orders'] = {}
         # Decay chain processes associated with this process
@@ -3379,12 +3382,16 @@ class Process(PhysicsObject):
                 forbpart = self['model'].get('particle_dict')[forb_id]
                 mystr = mystr + forbpart.get_name() + ' '
 
-        # Add forbidden particles
-        if self['forbidden_particles']:
+        # Add forbidden particles and particle multiplicity constraints
+        if self['forbidden_particles'] or \
+                                self.get('particle_count_constraints'):
             mystr = mystr + '/ '
             for forb_id in self['forbidden_particles']:
                 forbpart = self['model'].get('particle_dict')[forb_id]
                 mystr = mystr + forbpart.get_name() + ' '
+            for name, _, operator, value in \
+                                self.get('particle_count_constraints'):
+                mystr = mystr + '%s%s%d ' % (name, operator, value)
 
         # Remove last space
         mystr = mystr[:-1]
@@ -3481,12 +3488,16 @@ class Process(PhysicsObject):
                 forbpart = self['model'].get('particle_dict')[forb_id]
                 mystr = mystr + forbpart.get_name() + ' '
 
-        # Add forbidden particles
-        if self['forbidden_particles']:
+        # Add forbidden particles and particle multiplicity constraints
+        if self['forbidden_particles'] or \
+                                self.get('particle_count_constraints'):
             mystr = mystr + '/ '
             for forb_id in self['forbidden_particles']:
                 forbpart = self['model'].get('particle_dict')[forb_id]
                 mystr = mystr + forbpart.get_name() + ' '
+            for name, _, operator, value in \
+                                self.get('particle_count_constraints'):
+                mystr = mystr + '%s%s%d ' % (name, operator, value)
 
         # Remove last space
         mystr = mystr[:-1]
@@ -4183,12 +4194,16 @@ class ProcessDefinition(Process):
                 forbpart = self['model'].get('particle_dict')[forb_id]
                 mystr = mystr + forbpart.get_name() + ' '
 
-        # Add forbidden particles
-        if self['forbidden_particles']:
+        # Add forbidden particles and particle multiplicity constraints
+        if self['forbidden_particles'] or \
+                                self.get('particle_count_constraints'):
             mystr = mystr + '/ '
             for forb_id in self['forbidden_particles']:
                 forbpart = self['model'].get('particle_dict')[forb_id]
                 mystr = mystr + forbpart.get_name() + ' '
+            for name, _, operator, value in \
+                                self.get('particle_count_constraints'):
+                mystr = mystr + '%s%s%d ' % (name, operator, value)
 
         if self['orders']:
             mystr = mystr + " ".join([key + '=' + repr(self['orders'][key]) \
@@ -4253,6 +4268,7 @@ class ProcessDefinition(Process):
             'forbidden_onsh_s_channels': self.get('forbidden_onsh_s_channels'),            
             'forbidden_s_channels': self.get('forbidden_s_channels'),
             'forbidden_particles': self.get('forbidden_particles'),
+            'particle_count_constraints': self.get('particle_count_constraints'),
             'perturbation_couplings': self.get('perturbation_couplings'),
             'is_decay_chain': self.get('is_decay_chain'),
             'overall_orders': self.get('overall_orders'),

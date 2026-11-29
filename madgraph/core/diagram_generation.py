@@ -835,6 +835,9 @@ class Amplitude(base_objects.PhysicsObject):
                     vertices.append(nexttolastvertex)
                     diagram.set('vertices', vertices)
 
+        if len(res)>0 and process.get('particle_count_constraints'):
+            res = self.apply_particle_count_constraints(res)
+
         if res and not returndiag:
             logger.info("Process has %d diagrams" % len(res))
 
@@ -936,6 +939,48 @@ class Amplitude(base_objects.PhysicsObject):
         return res
 
 
+
+    def apply_particle_count_constraints(self, diag_list):
+        """Applies the particle multiplicity constraints specified in the
+        forbidden particle list of the process (e.g. '/ z0>=1 zt<=1') on the
+        diagram list in argument."""
+
+        constraints = self.get('process').get('particle_count_constraints')
+        # Each internal line has two attached vertices while each external leg
+        # appears only once, hence
+        #      2*(number of lines) = (number of vertex legs) + (external legs)
+        multiplicity = {}
+        for leg in self.get('process').get('legs'):
+            pid = abs(leg.get('id'))
+            multiplicity[pid] = multiplicity.get(pid, 0) + 1
+
+        new_diag_list = diag_list.__class__()
+        nb_removed = 0
+        for diag in diag_list:
+            counts = dict(multiplicity)
+            for vertex in diag.get('vertices'):
+                for leg in vertex.get('legs'):
+                    pid = abs(leg.get('id'))
+                    if pid:
+                        counts[pid] = counts.get(pid, 0) + 1
+            keep = True
+            for name, ids, operator, value in constraints:
+                nb_lines = sum(counts.get(pid, 0) for pid in ids) // 2
+                if (operator == '>=' and nb_lines < value) or \
+                   (operator == '<=' and nb_lines > value) or \
+                   (operator == '>' and nb_lines <= value) or \
+                   (operator == '<' and nb_lines >= value):
+                    keep = False
+                    break
+            if keep:
+                new_diag_list.append(diag)
+            else:
+                nb_removed += 1
+
+        if nb_removed:
+            logger.warning('Particle multiplicity filter removed %s diagram(s) for this subprocess.' % nb_removed)
+
+        return new_diag_list
 
     def create_diagram(self, vertexlist):
         """ Return a Diagram created from the vertex list. This function can be
