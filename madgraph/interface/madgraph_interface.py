@@ -1178,6 +1178,10 @@ class CheckValidForCmd(cmd.CheckCmd):
     def check_process_format(self, process):
         """ check the validity of the string given to describe a format """
 
+        # Multiplicity constraints of the forbidden list contain '>' operators
+        # which must not be counted as process separators.
+        process = self._particle_count_constraint.sub(' ', process)
+
         #check balance of paranthesis
         if process.count('(') != process.count(')'):
             raise self.InvalidCmd('Invalid Format, no balance between open and close parenthesis')
