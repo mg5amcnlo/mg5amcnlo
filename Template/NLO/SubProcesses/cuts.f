@@ -620,8 +620,31 @@ c Use veto'ed Xsec for analytic NNLL resummation
 
 
       logical function passcuts_leptons(p,istatus,ipdg,is_a_lp_reco,is_a_lm_reco)
+c Charged-lepton cuts (ptl, etal, drll, mll, drll_sf, mll_sf).
+c
+c As for the jets (where at least nQCD-1 jets are required), the cuts
+c must not be imposed on a charged lepton that is the FKS parton i_fks
+c of an initial-state splitting (e.g. a -> l+ l- or l -> l a with the
+c lepton going down the beam, as in e+ a > mu+ mu- e+). Such a lepton
+c is absent at the Born level, it can be soft/collinear to the beam
+c and it is exactly collinear in the collinear counterevent. Imposing
+c the cuts on it vetoes the collinear counterevent and leaves the
+c overlap with the lepton/photon PDFs unsubtracted.
+c Therefore, separately for each lepton flavour f (e, mu, tau), with
+c n_f the number of final-state charged leptons of flavour f in the
+c real-emission process:
+c  - n_f^Born = n_f-1 if i_fks is a charged lepton of flavour f and
+c    j_fks is initial state, otherwise n_f^Born = n_f;
+c  - at least n_f^Born leptons of flavour f must pass ptl and etal;
+c  - the pair cuts are imposed on all the leptons that pass ptl and
+c    etal.
+c The rule is the same for the events and all the counterevents of a
+c given FKS configuration, so it is IR safe. If i_fks is not a charged
+c lepton the cuts are unchanged with respect to the previous version.
       implicit none
       include 'nexternal.inc'
+      include 'nFKSconfigs.inc'
+      include 'fks_info.inc'
       integer istatus(nexternal)
       integer iPDG(nexternal)
       double precision p(0:4,nexternal)
@@ -629,7 +652,10 @@ c Use veto'ed Xsec for analytic NNLL resummation
 
       REAL*8 R2_04,invm2_04,pt_04,eta_04,pt,eta
       external R2_04,invm2_04,pt_04,eta_04,pt,eta
-      integer i,j
+      integer i,j,k,i_fks,j_fks,nlep(3),nreq(3),npass(3),iflav(nexternal)
+      logical sel(nexternal)
+      INTEGER NFKSPROCESS
+      COMMON/C_NFKSPROCESS/NFKSPROCESS
 
       include 'cuts.inc'
 
@@ -653,58 +679,75 @@ c find the charged leptons (also used in the photon isolation cuts below)
             is_a_lp_reco(i)=.false.
          endif
       enddo
-c apply the charged lepton cuts
-      do i=nincoming+1,nexternal
+c count the charged leptons per flavour (1=e, 2=mu, 3=tau)
+      nlep(1:3)=0
+      do i=1,nexternal
+         iflav(i)=0
          if (is_a_lp_reco(i).or.is_a_lm_reco(i)) then
-c transverse momentum
-            if (ptl.gt.0d0) then
-               if (pt_04(p(0,i)).lt.ptl) then
-                  passcuts_leptons=.false.
-                  return
-               endif
-            endif
-c pseudo-rapidity
-            if (etal.gt.0d0) then
-               if (abs(eta_04(p(0,i))).gt.etal) then
-                  passcuts_leptons=.false.
-                  return
-               endif
-            endif
-c DeltaR and invariant mass cuts
-            if (is_a_lp_reco(i)) then
-               do j=nincoming+1,nexternal
-                  if (is_a_lm_reco(j)) then
-                     if (drll.gt.0d0) then
-                        if (R2_04(p(0,i),p(0,j)).lt.drll**2) then
-                           passcuts_leptons=.false.
-                           return
-                        endif
-                     endif
-                     if (mll.gt.0d0) then
-                        if (invm2_04(p(0,i),p(0,j),1d0).lt.mll**2) then
-                           passcuts_leptons=.false.
-                           return
-                        endif
-                     endif
-                     if (ipdg(i).eq.-ipdg(j)) then
-                        if (drll_sf.gt.0d0) then
-                           if (R2_04(p(0,i),p(0,j)).lt.drll_sf**2) then
-                              passcuts_leptons=.false.
-                              return
-                           endif
-                        endif
-                        if (mll_sf.gt.0d0) then
-                           if (invm2_04(p(0,i),p(0,j),1d0).lt.mll_sf**2)
-     $                          then
-                              passcuts_leptons=.false.
-                              return
-                           endif
-                        endif
-                     endif
-                  endif
-               enddo
-            endif
+            iflav(i)=(abs(ipdg(i))-9)/2
+            nlep(iflav(i))=nlep(iflav(i))+1
          endif
+      enddo
+c number of leptons of each flavour present at the Born level
+      nreq(1:3)=nlep(1:3)
+      if (nFKSprocess.ge.1 .and. nFKSprocess.le.fks_configs) then
+         i_fks=FKS_I_D(nFKSprocess)
+         j_fks=FKS_J_D(nFKSprocess)
+         if (j_fks.le.nincoming .and. iflav(i_fks).gt.0)
+     &        nreq(iflav(i_fks))=nreq(iflav(i_fks))-1
+      endif
+c apply the single-lepton cuts
+      npass(1:3)=0
+      do i=nincoming+1,nexternal
+         sel(i)=.false.
+         if (iflav(i).eq.0) cycle
+         if (ptl.gt.0d0) then
+            if (pt_04(p(0,i)).lt.ptl) cycle
+         endif
+         if (etal.gt.0d0) then
+            if (abs(eta_04(p(0,i))).gt.etal) cycle
+         endif
+         sel(i)=.true.
+         npass(iflav(i))=npass(iflav(i))+1
+      enddo
+      do k=1,3
+         if (npass(k).lt.nreq(k)) then
+            passcuts_leptons=.false.
+            return
+         endif
+      enddo
+c DeltaR and invariant mass cuts on the selected leptons
+      do i=nincoming+1,nexternal
+         if (.not.(sel(i).and.is_a_lp_reco(i))) cycle
+         do j=nincoming+1,nexternal
+            if (.not.(sel(j).and.is_a_lm_reco(j))) cycle
+            if (drll.gt.0d0) then
+               if (R2_04(p(0,i),p(0,j)).lt.drll**2) then
+                  passcuts_leptons=.false.
+                  return
+               endif
+            endif
+            if (mll.gt.0d0) then
+               if (invm2_04(p(0,i),p(0,j),1d0).lt.mll**2) then
+                  passcuts_leptons=.false.
+                  return
+               endif
+            endif
+            if (ipdg(i).eq.-ipdg(j)) then
+               if (drll_sf.gt.0d0) then
+                  if (R2_04(p(0,i),p(0,j)).lt.drll_sf**2) then
+                     passcuts_leptons=.false.
+                     return
+                  endif
+               endif
+               if (mll_sf.gt.0d0) then
+                  if (invm2_04(p(0,i),p(0,j),1d0).lt.mll_sf**2) then
+                     passcuts_leptons=.false.
+                     return
+                  endif
+               endif
+            endif
+         enddo
       enddo
 
       return
