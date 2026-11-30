@@ -1699,6 +1699,7 @@ c terms.
       logical isrbw,isr_bw_active
       external isr_bw_active
       double precision xm_s,r_s,kt_s,ktl_s,xm_c,r_c,kt_c,ktl_c
+      double precision xilim_pdfsch
       double precision pmass(nexternal)
       include 'pmass.inc'
       call cpu_time(tBefore)
@@ -1808,13 +1809,14 @@ c terms (see compute_soft_collinear_counter_term)
      &              /(shat/(32*pi**2))*fkssymmetryfactorDeg*vegas_wgt
             endif
             ! prefactor for the PDF scheme
-            prefact_pdfsch_d=xinorm_cnt(1)/xiScut_used/deltaS
+            xilim_pdfsch=min(xiimax_cnt(1),xiScut_used)
+            prefact_pdfsch_d=xinorm_cnt(1)/xilim_pdfsch/deltaS
             f_pdfsch_d=prefact_pdfsch_d*jac_cnt(2)/(shat/(32*pi**2))
      &           *fkssymmetryfactorDeg*vegas_wgt
-            prefact_pdfsch_p=xinorm_cnt(1)*dlog(xiScut_used)/xiScut_used/deltaS
+            prefact_pdfsch_p=xinorm_cnt(1)*dlog(xilim_pdfsch)/xilim_pdfsch/deltaS
             f_pdfsch_p=prefact_pdfsch_p*jac_cnt(2)/(shat/(32*pi**2))
      &           *fkssymmetryfactorDeg*vegas_wgt
-            prefact_pdfsch_l=xinorm_cnt(1)*dlog(xiScut_used)**2/2d0/xiScut_used/deltaS
+            prefact_pdfsch_l=xinorm_cnt(1)*dlog(xilim_pdfsch)**2/2d0/xilim_pdfsch/deltaS
             f_pdfsch_l=prefact_pdfsch_l*jac_cnt(2)/(shat/(32*pi**2))
      &           *fkssymmetryfactorDeg*vegas_wgt
          else
