@@ -636,8 +636,8 @@ c real-emission process:
 c  - n_f^Born = n_f-1 if i_fks is a charged lepton of flavour f and
 c    j_fks is initial state, otherwise n_f^Born = n_f;
 c  - at least n_f^Born leptons of flavour f must pass ptl and etal;
-c  - the pair cuts are imposed on all the leptons that pass ptl and
-c    etal.
+c  - the pair cuts are imposed on the n_f^Born hardest (in pT) leptons
+c    of flavour f among those that pass ptl and etal.
 c The rule is the same for the events and all the counterevents of a
 c given FKS configuration, so it is IR safe. If i_fks is not a charged
 c lepton the cuts are unchanged with respect to the previous version.
@@ -652,7 +652,11 @@ c lepton the cuts are unchanged with respect to the previous version.
 
       REAL*8 R2_04,invm2_04,pt_04,eta_04,pt,eta
       external R2_04,invm2_04,pt_04,eta_04,pt,eta
-      integer i,j,k,i_fks,j_fks,nlep(3),nreq(3),npass(3),iflav(nexternal)
+      integer i,j,k,i_fks,j_fks,ifl,nlep(3),nreq(3),npass(3)
+      integer iflav(nexternal)
+      logical covered,warned(fks_configs)
+      data warned /fks_configs*.false./
+      save warned
       logical sel(nexternal)
       INTEGER NFKSPROCESS
       COMMON/C_NFKSPROCESS/NFKSPROCESS
@@ -688,19 +692,60 @@ c count the charged leptons per flavour (1=e, 2=mu, 3=tau)
             nlep(iflav(i))=nlep(iflav(i))+1
          endif
       enddo
-c number of leptons of each flavour present at the Born level
+c number of leptons of each flavour present at the Born level. The
+c flavour of i_fks is taken from the FKS information, in the labelling
+c of the real emission: p and ipdg are the momenta and PDG codes after
+c the recombination of the photons, which removes the recombined photon
+c from the list and shifts the following particles.
       nreq(1:3)=nlep(1:3)
       if (nFKSprocess.ge.1 .and. nFKSprocess.le.fks_configs) then
          i_fks=FKS_I_D(nFKSprocess)
          j_fks=FKS_J_D(nFKSprocess)
-         if (j_fks.le.nincoming .and. iflav(i_fks).gt.0)
-     &        nreq(iflav(i_fks))=nreq(iflav(i_fks))-1
+         ifl=abs(PDG_TYPE_D(nFKSprocess,i_fks))
+         if (j_fks.le.nincoming .and.
+     &        (ifl.eq.11 .or. ifl.eq.13 .or. ifl.eq.15)) then
+c The FKS lepton can be left uncut only if all its collinear
+c singularities with the incoming legs are subtracted. This requires
+c that also the Born obtained from the splitting with the other
+c incoming leg (a photon, or a lepton of the same flavour) is in the
+c same process definition (e.g. define ep = e+ a; define em = e- a;
+c generate ep em > mu+ mu- [QED]). Otherwise (e.g. a e- > mu- e- mu+
+c from e+ e- > mu+ mu- [QED] alone, where the e- -> e- a* region is
+c not subtracted) the lepton cuts are kept on it, as they regulate
+c that region, and a warning is printed.
+            covered=.true.
+            do k=1,nincoming
+               if (k.eq.j_fks) cycle
+               if (PDG_TYPE_D(nFKSprocess,k).ne.22 .and.
+     &             PDG_TYPE_D(nFKSprocess,k).ne.
+     &             PDG_TYPE_D(nFKSprocess,i_fks)) cycle
+               if (.not.any(FKS_J_FROM_I_D(nFKSprocess,i_fks,
+     &              1:FKS_J_FROM_I_D(nFKSprocess,i_fks,0)).eq.k))
+     &              covered=.false.
+            enddo
+            if (covered) then
+               ifl=(ifl-9)/2
+               nreq(ifl)=nreq(ifl)-1
+            elseif (.not.warned(nFKSprocess)) then
+               warned(nFKSprocess)=.true.
+               write (*,*) 'WARNING in passcuts_leptons: FKS '//
+     &              'configuration',nFKSprocess,': the FKS lepton',
+     &              i_fks,' can be collinear to an incoming leg '//
+     &              'without the corresponding subtraction (Born '//
+     &              'process not in the same process definition). '//
+     &              'The lepton cuts are applied to it.'
+            endif
+         endif
       endif
 c apply the single-lepton cuts
       npass(1:3)=0
       do i=nincoming+1,nexternal
          sel(i)=.false.
          if (iflav(i).eq.0) cycle
+c the particle with zero momentum of the n-body kinematics (the FKS
+c parton) is absent: never select it (with ptl=0 it would pass the cuts,
+c and fail the pair cuts)
+         if (p(0,i).eq.0d0) cycle
          if (ptl.gt.0d0) then
             if (pt_04(p(0,i)).lt.ptl) cycle
          endif
@@ -715,6 +760,29 @@ c apply the single-lepton cuts
             passcuts_leptons=.false.
             return
          endif
+      enddo
+c The pair cuts are applied only to the nreq(k) hardest (in pT) leptons
+c of each flavour that pass the cuts above. Otherwise, if those cuts do
+c not exclude it (e.g. ptl=0 and no etal), the FKS lepton collinear to
+c the beam would enter the pair cuts (e.g. mll with a lepton of the
+c Born), and the collinear counterevents could be vetoed by a cut on a
+c lepton absent at the Born level, which is not collinear safe. In the
+c collinear limit the FKS lepton has pT -> 0, so it is never among the
+c hardest ones.
+      do k=1,3
+         do while (npass(k).gt.nreq(k))
+            j=0
+            do i=nincoming+1,nexternal
+               if (.not.sel(i) .or. iflav(i).ne.k) cycle
+               if (j.eq.0) then
+                  j=i
+               elseif (pt_04(p(0,i)).lt.pt_04(p(0,j))) then
+                  j=i
+               endif
+            enddo
+            sel(j)=.false.
+            npass(k)=npass(k)-1
+         enddo
       enddo
 c DeltaR and invariant mass cuts on the selected leptons
       do i=nincoming+1,nexternal
