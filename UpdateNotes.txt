@@ -4,6 +4,14 @@ ANNOUNCEMENT:
    2.9.X version has a LONG TERM STABLE IS now an end of life for bug fixing/support since december 2025.
    A new LTS (based on current 3.5.X) is starting now and will act as stable release for the coming years.
 
+3.5.19 (XX/XX/XX):
+  OM: LO: the accept/reject numbers of the event unweighting (unwgt.f) came from a random generator that
+      was never seeded: every job of every run (gridpack runs included) used the same sequence, so its
+      deviations from uniformity never averaged out and biased the accepted events where the weights are
+      larger or smaller than average. Visible for short jobs, e.g. e+ e- > z h gridpack runs of 1000 events:
+      chi2/ndf of cos(theta_Z) and pT_H against LO of 47/29 and 57/29 with 2M events (25/29, 27/29 now).
+      They now come from the seeded phase-space generator.
+
 3.5.18 (06/11/26):
   OM: LO: the lower bound on shat used for the phase-space integration (smin) could be too high,
       never generating part of the allowed phase space (cross-section too low):

@@ -201,7 +201,7 @@ c
 c
 c     Local
 c
-      integer idum, i,j
+      integer i,j
       double precision uwgt,yran,fudge, p(0:3,nexternal), xwgt
 C     
 C     GLOBAL
@@ -217,14 +217,8 @@ C
       common /to_zoomchoice/zooming
 
 c
-c     External
-c
-      real xran1
-      external xran1
-c
 c     Data
 c
-      data idum/-1/
       data yran/1d0/
       data fudge/10d0/
 C-----
@@ -239,7 +233,15 @@ C-----
          xwgt = abs(wgt)
          if (zooming) call zoom_event(xwgt,P)
          if (xwgt .eq. 0d0) return
-         yran = xran1(idum)
+c        the accept/reject number comes from the generator of the phase-space
+c        points (ntuple: ranmar, seeded by iseed and the job offset, and
+c        already initialised by the point generation). xran1 always starts
+c        from the same fixed state, so every job of every run compared its
+c        weights against the same sequence: its deviations from uniformity
+c        never averaged out and biased the accepted events in the regions
+c        where the weights are larger or smaller than average (e.g. the
+c        polar angle of e+ e- > z h by 0.3%)
+         call ntuple(yran, 0d0, 1d0, 0, 1)
          if (xwgt .gt. twgt*fudge*yran) then
             uwgt = max(xwgt,twgt*fudge)
 c           Set sign of uwgt to sign of wgt
@@ -289,7 +291,7 @@ c
       double precision orig_Wgt(maxevents)
       double precision xscale
       logical store_event(maxevents)
-      integer iseed, nover, nstore
+      integer nover, nstore
       double precision scale,aqcd,aqed
       double precision random
       integer ievent
@@ -317,12 +319,6 @@ c      save neventswritten
       integer ngroup
       common/to_group/ngroup
 
-c
-c     external
-c
-      real xran1
-
-      data iseed/0/
       data neventswritten/0/
 C-----
 C  BEGIN CODE
@@ -377,7 +373,8 @@ c
          else
             wgt = 0d0
          endif
-         random = xran1(iseed)
+c        seeded per job, see unwgt
+         call ntuple(random, 0d0, 1d0, 0, 1)
          if (dabs(wgt) .gt. target_wgt*random) then
             xsum=xsum+max(dabs(wgt),target_Wgt)
             store_event(i)=.true.
