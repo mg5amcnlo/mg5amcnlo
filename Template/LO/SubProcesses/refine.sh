@@ -74,7 +74,7 @@ j=%(directory)s
          if [[ -e ../madevent ]];then
 	         ../madevent 2>&1 >> log.txt <input_sg.txt | tee -a log.txt;
          else
-              %(Ppath)s/madevent 2>&1 >> $k <input_sg.txt | tee -a $k;
+              %(Ppath)s/madevent 2>&1 >> log.txt <input_sg.txt | tee -a log.txt;
          fi
 	     status_code=${PIPESTATUS[0]};
 	     if [ -s log.txt ]
