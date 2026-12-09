@@ -4473,7 +4473,11 @@ class ProcessExporterFortranMW(ProcessExporterFortran):
         2) Adding the definition of cut_bw at the file.
         """
         
-        template = open(pjoin(MG5DIR,'Template','LO','SubProcesses','cuts.f'))
+        template = open(pjoin(MG5DIR,'Template','LO','SubProcesses','cuts.f')).read()
+        # MW does not link to_cuts.inc, so inline it
+        to_cuts = open(pjoin(MG5DIR,'Template','LO','SubProcesses','to_cuts.inc')).read()
+        template = template.replace("      include 'to_cuts.inc'\n", to_cuts)
+        template = template.splitlines(True)
         
         text = StringIO()
         #1) remove all dependencies in ickkw >1:
@@ -5540,6 +5544,7 @@ class ProcessExporterFortranME(ProcessExporterFortran):
                      'setscales.f',
                      'sudakov.inc',
                      'symmetry.f',
+                     'to_cuts.inc',
                      'unwgt.f',
                      'dummy_fct.f',
                      'ldme.inc'

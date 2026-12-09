@@ -272,11 +272,7 @@ c
       include 'vector.inc'
       include 'run.inc'
 
-      double precision etmin(nincoming+1:nexternal),etamax(nincoming+1:nexternal)
-      double precision emin(nincoming+1:nexternal)
-      double precision                    r2min(nincoming+1:nexternal,nincoming+1:nexternal)
-      double precision s_min(nexternal,nexternal)
-      common/to_cuts/  etmin, emin, etamax, r2min, s_min
+      include 'to_cuts.inc'
 
       double precision xqcutij(nexternal,nexternal),xqcuti(nexternal)
       common/to_xqcuts/xqcutij,xqcuti
