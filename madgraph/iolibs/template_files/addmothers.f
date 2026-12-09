@@ -51,11 +51,8 @@ c     Variables for combination of color indices (including multipart. vert)
       common/to_configs/mincfig, maxcfig
       integer idmap(-nexternal:nexternal),icmp
 
-      integer iforest(2,-max_branch:-1,lmaxconfigs)
-      common/to_forest/ iforest
-      integer sprop(maxsproc,-max_branch:-1,lmaxconfigs)
-      integer tprid(-max_branch:-1,lmaxconfigs)
-      common/to_sprop/sprop,tprid
+      include 'to_forest.inc'
+      include 'to_sprop.inc'
       integer            mapconfig(0:lmaxconfigs), iconfig
       common/to_mconfigs/mapconfig, iconfig
 

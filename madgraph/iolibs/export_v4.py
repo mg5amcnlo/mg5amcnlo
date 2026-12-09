@@ -5545,6 +5545,9 @@ class ProcessExporterFortranME(ProcessExporterFortran):
                      'sudakov.inc',
                      'symmetry.f',
                      'to_cuts.inc',
+                     'to_forest.inc',
+                     'to_sprop.inc',
+                     'to_stot.inc',
                      'unwgt.f',
                      'dummy_fct.f',
                      'ldme.inc'
@@ -5557,6 +5560,8 @@ class ProcessExporterFortranME(ProcessExporterFortran):
         ln(self.dir_path + '/Source/genps.inc', 
                                      self.dir_path + '/SubProcesses', log=False)
         ln(self.dir_path + '/Source/maxconfigs.inc',
+                                     self.dir_path + '/SubProcesses', log=False)
+        ln(self.dir_path + '/Source/to_forest.inc',
                                      self.dir_path + '/SubProcesses', log=False)
 
         linkfiles = self.link_Sub_files
