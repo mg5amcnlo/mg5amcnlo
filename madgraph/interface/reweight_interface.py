@@ -2154,13 +2154,13 @@ class ReweightInterface(extended_cmd.Cmd):
         complex_mass = False  
         ew_scheme = None 
         has_cms = re.compile(r'''set\s+complex_mass_scheme\s*(True|T|1|true|$|;)''')
-        has_ew = re.compile(r'''set\s+EWscheme\s*(\w*)''')
+        has_ew = re.compile(r'''set\s+EWscheme\s*(\w*)''', re.I)
         for line in self.banner.proc_card:
             if line.startswith('set'):
                 mgcmd.exec_cmd(line, printcmd=False, precmd=False, postcmd=False)
                 if has_cms.search(line):
                     complex_mass = True
-                if has_ew.search(line, re.I):
+                if has_ew.search(line):
                     ew_scheme = has_ew.search(line).group(1)
             elif line.startswith('define'):
                 try:
@@ -2172,6 +2172,10 @@ class ReweightInterface(extended_cmd.Cmd):
         if  not data['model_name'] and not second:
             raise self.InvalidCmd('Only UFO model can be loaded in this module.')
         elif data['model_name']:
+            # the EW scheme of the process card belongs to the original model; a second model
+            # (change model) keeps its own scheme
+            if second:
+                ew_scheme = None
             self.load_model(data['model_name'], data['mg_names'], complex_mass, ew_scheme)
             modelpath = self.model.get('modelpath')
             if os.path.basename(modelpath) != mgcmd._curr_model['name']:
@@ -2183,6 +2187,11 @@ class ReweightInterface(extended_cmd.Cmd):
             if not data['mg_names']:
                 commandline += ' -modelname '
             mgcmd.exec_cmd(commandline)
+            # `import model` restores the default EW scheme of the model, and the `set EWscheme`
+            # of the process card above ran before the model was loaded. Apply it again, so
+            # that the reweight matrix elements are built in the scheme of the generation.
+            if ew_scheme:
+                mgcmd.exec_cmd('set EWscheme %s' % ew_scheme, printcmd=False, precmd=False, postcmd=False)
             
             #multiparticles
             for name, content in self.banner.get('proc_card', 'multiparticles'):
