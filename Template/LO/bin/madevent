@@ -83,8 +83,8 @@ import subprocess
 if __debug__ and not options.debug and \
     (not os.path.exists(os.path.join(root_path,'../..', 'bin','create_release.py')) or options.web):
         print( 'launch in debug mode')
-        subprocess.call([sys.executable] + ['-O'] + sys.argv)
-        sys.exit()
+        # keep the exit code of the re-executed run
+        sys.exit(subprocess.call([sys.executable] + ['-O'] + sys.argv))
 
 import logging
 import logging.config
@@ -257,3 +257,9 @@ except:
 #    os.remove(os.path.join(root_path,os.pardir, 'RunWeb'))
 #except:
 #    pass
+
+# A failed command gives a non-zero exit code in non-interactive use (e.g. batch jobs)
+_cmd_line = globals().get('cmd_line')
+if _cmd_line is not None and getattr(_cmd_line, 'use_rawinput', True) is False \
+        and getattr(_cmd_line, 'last_error', None) is not None and getattr(_cmd_line, 'options', {}).get('crash_on_error') != 'never':
+    sys.exit(1)

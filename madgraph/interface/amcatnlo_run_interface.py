@@ -6150,6 +6150,9 @@ if '__main__' == __name__:
                 cmd_line.use_rawinput = False
                 cmd_line.run_cmd(' '.join(args))
                 cmd_line.run_cmd('quit')
+                # a failed command gives a non-zero exit code, so that the parent process sees it
+                if getattr(cmd_line, 'last_error', None) is not None and getattr(cmd_line, 'options', {}).get('crash_on_error') != 'never':
+                    sys.exit(1)
 
     except KeyboardInterrupt:
         print('quit on KeyboardInterrupt')
