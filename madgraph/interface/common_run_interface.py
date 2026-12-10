@@ -2328,8 +2328,7 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
                     elif __debug__ and line:
                         logger.debug(line[:-1])
                 if p.returncode !=0:
-                    logger.error("Reweighting failed")
-                    return
+                    raise self.InvalidCmd("Reweighting failed: the reweight process exited with code %s" % p.returncode)
                 self.results = self.load_results_db()
                 # forbid this function to create an empty item in results.
                 try:
