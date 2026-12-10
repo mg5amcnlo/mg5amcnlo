@@ -1613,7 +1613,9 @@ class ReweightInterface(extended_cmd.Cmd):
                     raise Exception
 
         base = os.path.basename(os.path.dirname(Pdir))
-        if base == 'rw_me':
+        if base in ['rw_me', 'rw_mevirt']:
+            # hypp_id 0: library initialised with the original card, 1: with the new card.
+            # This holds for the tree (rw_me) and for the virtual (rw_mevirt) library.
             moduletag = (base, 2+hypp_id)
         else:
             moduletag = (base, 2)
