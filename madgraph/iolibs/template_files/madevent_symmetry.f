@@ -36,15 +36,14 @@ c
       integer pow(-nexternal:0,lmaxconfigs)
       character*20 param(maxpara),value(maxpara)
       double precision pmass(nexternal)   !External particle mass
-      double precision pi1(0:3),pi2(0:3),m1,m2
+      double precision pi1(0:3),pi2(0:3)
 c
 c     Global
 c
       include 'coupl.inc' ! needs VECSIZE_MEMMAX (defined in vector.inc)
       logical gridpack
       common/to_gridpack/gridpack
-      double precision stot
-      common/to_stot/stot
+      include 'to_stot.inc'
 c
 c     DATA
 c
@@ -329,8 +328,7 @@ c     Global
 c
       include '../../Source/vector.inc' ! defines VECSIZE_MEMMAX
       include 'coupl.inc' ! mass and width info - needs VECSIZE_MEMMAX (defined in vector.inc)
-      double precision stot
-      common/to_stot/stot
+      include 'to_stot.inc'
       double precision bwcutoff
       common/to_bwcutoff/bwcutoff
 
@@ -479,8 +477,7 @@ c     Global
 c
       double precision bwcutoff
       common/to_bwcutoff/bwcutoff
-      double precision stot
-      common/to_stot/stot
+      include 'to_stot.inc'
       include '../../Source/vector.inc' ! defines VECSIZE_MEMMAX
       include 'coupl.inc' ! mass and width info - needs VECSIZE_MEMMAX (defined in vector.inc)
 

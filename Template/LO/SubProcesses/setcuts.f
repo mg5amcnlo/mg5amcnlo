@@ -44,20 +44,7 @@ c--masses and poles
       double precision Smin
       common/to_smin/ Smin
 c--cuts
-      double precision etmin(nincoming+1:nexternal)
-      double precision etamax(nincoming+1:nexternal)
-      double precision emin(nincoming+1:nexternal)
-      double precision r2min(nincoming+1:nexternal,nincoming+1:nexternal)
-      double precision s_min(nexternal,nexternal)
-      double precision etmax(nincoming+1:nexternal)
-      double precision etamin(nincoming+1:nexternal)
-      double precision emax(nincoming+1:nexternal)
-      double precision r2max(nincoming+1:nexternal,nincoming+1:nexternal)
-      double precision s_max(nexternal,nexternal)
-      double precision ptll_min(nexternal,nexternal),ptll_max(nexternal,nexternal)
-      double precision inclHtmin,inclHtmax
-      common/to_cuts/  etmin, emin, etamax, r2min, s_min,
-     $     etmax, emax, etamin, r2max, s_max, ptll_min, ptll_max, inclHtmin,inclHtmax
+      include 'to_cuts.inc'
 
       double precision ptjmin4(4),ptjmax4(4),htjmin4(2:4),htjmax4(2:4)
       logical jetor
@@ -905,9 +892,7 @@ c**************************************************
 
       double precision pmass(nexternal)
       common/to_mass/  pmass
-      integer iforest(2,-max_branch:-1,lmaxconfigs)
-      integer tstrategy(lmaxconfigs)
-      common/to_forest/iforest,	tstrategy
+      include 'to_forest.inc'
       integer mapconfig(0:lmaxconfigs), this_config
       common/to_mconfigs/mapconfig, this_config
 
@@ -973,12 +958,8 @@ c
 c
 c     Global
 c
-      integer iforest(2,-max_branch:-1,lmaxconfigs)
-      integer tstrategy(lmaxconfigs)
-      common/to_forest/iforest,	tstrategy
-      integer sprop(maxsproc,-max_branch:-1,lmaxconfigs)
-      integer tprid(-max_branch:-1,lmaxconfigs)
-      common/to_sprop/sprop,tprid
+      include 'to_forest.inc'
+      include 'to_sprop.inc'
       integer gForceBW(-max_branch:-1,lmaxconfigs)  ! Forced BW
       include 'decayBW.inc'
 

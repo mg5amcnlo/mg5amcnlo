@@ -127,10 +127,7 @@ c
       double precision pi1(0:3),pi2(0:3),p0,p3
       save m
 
-      integer sprop(maxsproc,-max_branch:-1,lmaxconfigs)
-      integer tprid(-max_branch:-1,lmaxconfigs)
-      integer fake_id
-      common/to_sprop/sprop,tprid,fake_id
+      include 'to_sprop.inc'
       logical firsttime
 
       double precision xprop(3,nexternal),tprop(3,nexternal)
@@ -182,9 +179,7 @@ c      COMMON/TO_PDF/LHAID,PDLABEL,EPA_LABEL, pdsublabel
       include 'run.inc'
 
 
-      integer iforest(2,-max_branch:-1,lmaxconfigs)
-      integer tstrategy(lmaxconfigs)
-      common/to_forest/ iforest, tstrategy
+      include 'to_forest.inc'
 
       integer            mapconfig(0:lmaxconfigs), this_config
       common/to_mconfigs/mapconfig, this_config
@@ -192,8 +187,7 @@ c      COMMON/TO_PDF/LHAID,PDLABEL,EPA_LABEL, pdsublabel
       double precision      spole(maxinvar),swidth(maxinvar),bwjac
       common/to_brietwigner/spole          ,swidth          ,bwjac
 
-      double precision stot,m1,m2
-      common/to_stot/stot,m1,m2
+      include 'to_stot.inc'
 
       double precision omx_ee(2)
       common /to_ee_omx1/ omx_ee
@@ -650,8 +644,7 @@ c
       double precision pmass(nexternal)
       common/to_mass/  pmass
 
-      double precision stot,m1,m2
-      common/to_stot/stot,m1,m2
+      include 'to_stot.inc'
 
       integer            mapconfig(0:lmaxconfigs), this_config
       common/to_mconfigs/mapconfig, this_config
@@ -766,8 +759,7 @@ c
 c
 c     Global
 c
-      double precision stot,m1,m2
-      common/to_stot/stot,m1,m2
+      include 'to_stot.inc'
 
       include 'vector.inc'
       include 'run.inc'
@@ -1946,16 +1938,11 @@ c     include 'run.inc'
       integer config
       
 
-      integer iforest(2,-max_branch:-1,lmaxconfigs)
-      integer tstrategy(lmaxconfigs)
-      common/to_forest/ iforest, tstrategy
+      include 'to_forest.inc'
 
-      integer sprop(maxsproc,-max_branch:-1,lmaxconfigs)
-      integer tprid(-max_branch:-1,lmaxconfigs), fake_id
-      common/to_sprop/sprop,tprid,fake_id
+      include 'to_sprop.inc'
 
-      double precision stot,m1,m2
-      common/to_stot/stot,m1,m2
+      include 'to_stot.inc'
 
       double precision tmin_for_channel
        integer sde_strat ! 1 means standard single diagram enhancement strategy,

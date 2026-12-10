@@ -213,8 +213,7 @@ c     Global
 c
       integer              imom(maxinvar),ninvarients
       common/to_invarients/imom          ,ninvarients
-      integer iforest(2,-max_branch:-1,lmaxconfigs)
-      common/to_forest/ iforest
+      include 'to_forest.inc'
 
 c-----
 c  Begin Code

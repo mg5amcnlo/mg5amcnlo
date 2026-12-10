@@ -90,19 +90,24 @@ $(MATRIX): %.o: %.f
 # Dependencies
 
 driver.f: genps.inc
-symmetry.o: genps.inc nexternal.inc configs.inc run_config.inc ../../Source/run_card.inc
-genps.o: genps.inc nexternal.inc configs.inc
+symmetry.o: genps.inc nexternal.inc configs.inc run_config.inc ../../Source/run_card.inc \
+	    to_stot.inc
+genps.o: genps.inc nexternal.inc configs.inc to_forest.inc to_sprop.inc to_stot.inc
 dummy_fct.0: run.inc genps.inc
-cuts.o: genps.inc nexternal.inc pmass.inc
-setcuts.o: genps.inc run_config.inc
+cuts.o: genps.inc nexternal.inc pmass.inc to_cuts.inc
+setcuts.o: genps.inc run_config.inc to_cuts.inc to_forest.inc to_sprop.inc
 invarients.o: genps.inc nexternal.inc
-myamp.o: props.inc genps.inc nexternal.inc
+myamp.o: props.inc genps.inc nexternal.inc to_cuts.inc to_forest.inc \
+	 to_sprop.inc to_stot.inc
 reweight.o: sudakov.inc cluster.inc sudakov.inc run.inc message.inc \
-	    run_config.inc
-cluster.o: cluster.inc genps.inc nexternal.inc message.inc
-addmothers.o: genps.inc nexternal.inc symswap.inc message.inc
+	    run_config.inc to_sprop.inc to_stot.inc
+cluster.o: cluster.inc genps.inc nexternal.inc message.inc to_forest.inc \
+	   to_sprop.inc
+addmothers.o: genps.inc nexternal.inc symswap.inc message.inc to_forest.inc \
+	      to_sprop.inc
 unwgt.o: genps.inc nexternal.inc symswap.inc cluster.inc run.inc message.inc \
-	 run_config.inc
+	 run_config.inc to_stot.inc
+idenparts.o: to_stot.inc
 initcluster.o: message.inc
 
 clean:
