@@ -410,3 +410,32 @@ class TestFKSOutput(unittest.TestCase):
 
 
 
+
+
+class TestFKSTemplates(unittest.TestCase):
+    """Checks on the Fortran templates of the FKS output"""
+
+    def test_born_cnt_divides_by_denom_after_helicity_loop(self):
+        """BORN_CNT divides BORNS by DENOM once, after the glu_ij loop.
+
+        Inside the loop, the ihel=-1 slot was divided again by the ihel=+1
+        pass, so ANS(1,:) was wrong whenever DENOM.ne.1: e.g. the extra
+        counterterms a g > t t~ g and g g > t t~ a (DENOM=3) of
+        g g > t t~ g QCD^2=6 QED^2=2 [real=QCD QED] failed the collinear
+        test at QCD^4 QED^4, the real over the counterterm going to 1.44.
+        """
+
+        template = os.path.join(
+            root_path, os.path.pardir, os.path.pardir,
+            'madgraph', 'iolibs', 'template_files',
+            'born_cnt_splitorders_fks.inc')
+        with open(template) as stream:
+            content = stream.read().upper()
+        body = content.split('SUBROUTINE BORN_CNT%(PROC_PREFIX)S(')[1]
+        division = 'BORNS(:,:)=BORNS(:,:)/DENOM'
+        self.assertEqual(body.count(division), 1)
+        loop_body_end = body.index('JAMPH(2-(1-IHEL)/2,I,J)=JAMP(I,J)')
+        self.assertRegex(body[loop_body_end:body.index(division)],
+                         r'\n\s*ENDIF\s*\n\s*ENDDO\s*\n')
+        self.assertLess(body.index(division),
+                        body.index('ANS(1,I) = BORNS(1,I) + BORNS(2,I)'))

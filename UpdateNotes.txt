@@ -5,6 +5,11 @@ ANNOUNCEMENT:
    A new LTS (based on the current 3.5.X) is starting now and will act as the stable release for the coming years.
 
 3.8.2 (XX/XX/XX):
+    OM: NLO with mixed QCD+QED corrections: the extra counterterm Born of a g/a > q q~ splitting
+        (born_cnt_*.f) was divided twice by the colour denominator for one photon helicity. Wrong
+        whenever that Born has a colour matrix with a denominator (two gluons and a quark line,
+        e.g. g g > t t~ a): the collinear test of test_ME then failed and the run stopped
+        (e.g. g g > t t~ g QCD^2=6 QED^2=2 [real=QCD QED]). 2 > 2 processes were not affected.
     OM: "make clean" in the Source directory of a standalone output never terminated: it entered
         missing directories (PDF, CERNLIB, BIAS, ...) with "cd X; make clean; cd ..", so make clean
         re-ran in Source itself, recursively, until the per-user process limit was reached.
