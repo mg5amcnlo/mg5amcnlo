@@ -18,6 +18,7 @@ from __future__ import absolute_import
 import copy
 import fractions
 import os 
+import re
 import sys
 import tempfile
 import glob
@@ -429,13 +430,34 @@ class TestFKSTemplates(unittest.TestCase):
             root_path, os.path.pardir, os.path.pardir,
             'madgraph', 'iolibs', 'template_files',
             'born_cnt_splitorders_fks.inc')
+        # Executable statements only (comment lines as FortranWriter reads
+        # them, trailing ! comments), upper case and without blanks.
+        code = []
         with open(template) as stream:
-            content = stream.read().upper()
-        body = content.split('SUBROUTINE BORN_CNT%(PROC_PREFIX)S(')[1]
-        division = 'BORNS(:,:)=BORNS(:,:)/DENOM'
-        self.assertEqual(body.count(division), 1)
-        loop_body_end = body.index('JAMPH(2-(1-IHEL)/2,I,J)=JAMP(I,J)')
-        self.assertRegex(body[loop_body_end:body.index(division)],
-                         r'\n\s*ENDIF\s*\n\s*ENDDO\s*\n')
-        self.assertLess(body.index(division),
-                        body.index('ANS(1,I) = BORNS(1,I) + BORNS(2,I)'))
+            for line in stream:
+                if re.match(r'([cC*](\s|$)|\s*!)', line):
+                    continue
+                statement = re.sub(r'\s+', '', line.split('!')[0]).upper()
+                if statement:
+                    code.append(statement)
+        start = next(i for i, statement in enumerate(code)
+                     if statement.startswith('SUBROUTINEBORN_CNT%(PROC_PREFIX)S('))
+        body = code[start:code.index('END', start)]
+        # Last statement of the helicity loop over glu_ij.
+        loop_end = body.index('DOIHEL=-1,1,2')
+        depth = 0
+        for loop_end in range(loop_end, len(body)):
+            if re.match(r'DO([A-Z_]\w*=|WHILE\()', body[loop_end]):
+                depth += 1
+            elif body[loop_end] == 'ENDDO':
+                depth -= 1
+                if depth == 0:
+                    break
+        self.assertEqual(depth, 0)
+        divisions = [i for i, statement in enumerate(body)
+                     if statement.startswith('BORNS(') and '/DENOM' in statement]
+        self.assertEqual([body[i] for i in divisions],
+                         ['BORNS(:,:)=BORNS(:,:)/DENOM'])
+        self.assertGreater(divisions[0], loop_end)
+        self.assertLess(divisions[0],
+                        body.index('ANS(1,I)=BORNS(1,I)+BORNS(2,I)'))
