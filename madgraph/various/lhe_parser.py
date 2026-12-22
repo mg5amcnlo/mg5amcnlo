@@ -3386,9 +3386,12 @@ class Event(list):
                 decay = mapping[part.event_id]
                 decaying = part
                 if getattr(part, 'new_mass', False):
-                    # Need to reshugffle the decay part
+                    # Need to reshuffle the decay part
                     old_p = FourMomentum(part)
-                    jac *= self.reshuffle_decay(decay, new_mom[ind], part.new_mass, mapping)
+                    jac_decay = self.reshuffle_decay(decay, new_mom[ind], part.new_mass, mapping)
+                    if jac_decay == 0: 
+                        return 0
+                    jac *= jac_decay
                     assert part.E == new_mom[ind][0]
                     ind+=1
                 else:
