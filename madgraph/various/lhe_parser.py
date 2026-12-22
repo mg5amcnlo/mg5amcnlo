@@ -3386,9 +3386,12 @@ class Event(list):
                 decay = mapping[part.event_id]
                 decaying = part
                 if getattr(part, 'new_mass', False):
-                    # Need to reshugffle the decay part
+                    # Need to reshuffle the decay part
                     old_p = FourMomentum(part)
-                    jac *= self.reshuffle_decay(decay, new_mom[ind], part.new_mass, mapping)
+                    jac_decay = self.reshuffle_decay(decay, new_mom[ind], part.new_mass, mapping)
+                    if jac_decay == 0: 
+                        return 0
+                    jac *= jac_decay
                     assert part.E == new_mom[ind][0]
                     ind+=1
                 else:
@@ -3450,10 +3453,13 @@ class Event(list):
         # only the subsequent boost to new_incoming is applied.
         new_mom, jac = Event.mass_shuffle(old_momenta, old_sqrts, masses, new_sqrts=offshellmass)
 
+        # Zero Jacobian means that the reshuffling failed
+        # (the new mass set is kinematically impossible).
+        # Return 0 to the caller so it can retry with a new mass set.
+        if jac == 0:
+            return 0
         check = sum([FourMomentum(p) for p in new_mom], FourMomentum())
         transformation = check.get_lorentz_map(new_incoming)
-   
-
         all_final = [p for p in subdiag[1:] if not isinstance(p, list)]
 
         #modify the momenta of the final state particles:
