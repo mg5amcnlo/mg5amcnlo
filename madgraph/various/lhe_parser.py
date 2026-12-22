@@ -3450,10 +3450,13 @@ class Event(list):
         # only the subsequent boost to new_incoming is applied.
         new_mom, jac = Event.mass_shuffle(old_momenta, old_sqrts, masses, new_sqrts=offshellmass)
 
+        # Zero Jacobian means that the reshuffling failed
+        # (the new mass set is kinematically impossible).
+        # Return 0 to the caller so it can retry with a new mass set.
+        if jac == 0:
+            return 0
         check = sum([FourMomentum(p) for p in new_mom], FourMomentum())
         transformation = check.get_lorentz_map(new_incoming)
-   
-
         all_final = [p for p in subdiag[1:] if not isinstance(p, list)]
 
         #modify the momenta of the final state particles:
