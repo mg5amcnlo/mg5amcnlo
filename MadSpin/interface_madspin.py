@@ -3286,11 +3286,11 @@ class MadSpinInterface(extended_cmd.Cmd):
                 self.model = mg5._curr_model
 
         # Handle the banner of the output file
-        self.seed = 540349575
-        self.options['seed'] = self.seed
-        random.seed(self.seed)
-        logger.info('Forcing random seed %s' % self.seed)
-        self.history.insert(0, 'set seed %s' % self.seed)
+        if not self.seed:
+            self.seed = random.randint(0, int(30081*30081))
+            self.do_set('seed %s' % self.seed)
+            logger.info('Will use seed %s' % self.seed)
+            self.history.insert(0, 'set seed %s' % self.seed)
 
         if self.seed > 30081*30081: # can't use too big random number
             msg = 'Random seed too large ' + str(self.seed) + ' > 30081*30081'
