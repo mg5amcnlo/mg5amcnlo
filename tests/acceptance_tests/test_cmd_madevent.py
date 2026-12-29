@@ -580,6 +580,39 @@ class TestMECmdShell(unittest.TestCase):
         )
         
 
+    def test_split_survey_tchannel(self):
+        """check that splitting the survey in partial jobs does not change the
+           cross-section of channels with more than one t-channel propagator"""
+
+        mg_cmd = MGCmd.MasterCmd()
+        mg_cmd.no_notification()
+        mg_cmd.exec_cmd('set automatic_html_opening False --save')
+        mg_cmd.exec_cmd('generate u d > u d g')
+        mg_cmd.exec_cmd('output %s/' % self.run_dir)
+        self.cmd_line = MECmd.MadEventCmdShell(me_dir=self.run_dir)
+        self.cmd_line.no_notification()
+        self.cmd_line.exec_cmd('set automatic_html_opening False')
+        self.cmd_line.exec_cmd('set run_mode 2')
+        self.cmd_line.exec_cmd('set nb_core 2')
+
+        card_path = pjoin(self.run_dir, 'Cards', 'run_card.dat')
+        cross = {}
+        for name, splitting in [('nosplit', -1), ('split', 4)]:
+            run_card = banner.RunCardLO(card_path)
+            run_card.set('ptj', 30., user=True)
+            run_card.set('iseed', 77, user=True)
+            run_card.set('survey_splitting', splitting, user=True)
+            run_card.write(card_path)
+            self.do('survey %s' % name)
+            cross[name] = (self.cmd_line.results.current['cross'],
+                           self.cmd_line.results.current['error'])
+
+        # the split survey was about 40% too low
+        ratio = cross['split'][0] / cross['nosplit'][0]
+        self.assertLess(abs(ratio - 1), 0.2,
+            'split survey: %s +- %s, not split: %s +- %s' %
+                        (cross['split'] + cross['nosplit']))
+
     def test_eva_collision(self):
         """check that e p > e j gives the correct result"""
         

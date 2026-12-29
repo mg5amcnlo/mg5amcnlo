@@ -180,7 +180,9 @@ c
          endif
       enddo
 c      ncall =  ncall * max(1., min(3., (nb_tchannel+1.)/2.))
-      if (nb_tchannel.gt.1) then
+c     A partial job (grid mode -2) does exactly one iteration and
+c     combine_grid.py assumes itmax=1 for its weights.
+      if (nb_tchannel.gt.1.and.itmax.gt.1) then
 c         itmin = itmin + 1
          itmax = itmax + 2
       endif
