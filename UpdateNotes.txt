@@ -267,6 +267,10 @@ ANNOUNCEMENT:
 
 
 3.5.19 (XX/XX/XX):
+  OM: NLO: the finite part of the virtual of an external OLP (set OLP GoSam) was silently dropped from the
+      NLO computation in the 3.X versions (2.9.X is not affected).
+      Such an OLP can only be used with a single combination of coupling orders at NLO: the code now stops
+      otherwise. Thanks to wkotlarski (github issue #524).
   OM: LO: the accept/reject numbers of the event unweighting (unwgt.f) came from a random generator that
       was never seeded: every job of every run (gridpack runs included) used the same sequence, so its
       deviations from uniformity never averaged out and biased the accepted events where the weights are
