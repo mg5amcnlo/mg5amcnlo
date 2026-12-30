@@ -10,6 +10,11 @@ ANNOUNCEMENT:
         Python, which then failed to import the compiled module. The f2pyX.Y/f2py3/f2py of the PATH are
         now only used if that Python has no numpy. To compile an existing output with another Python,
         set the environment variable F2PY. Thanks to Hannes (launchpad question 826244).
+    OM: NLO with mixed QCD+QED corrections: the extra counterterm Born of a g/a > q q~ splitting
+        (born_cnt_*.f) was divided twice by the colour denominator for one photon helicity. Wrong
+        whenever that Born has a colour matrix with a denominator (two gluons and a quark line,
+        e.g. g g > t t~ a): the collinear test of test_ME then failed and the run stopped
+        (e.g. g g > t t~ g QCD^2=6 QED^2=2 [real=QCD QED]). 2 > 2 processes were not affected.
     OM: "make clean" in the Source directory of a standalone output never terminated: it entered
         missing directories (PDF, CERNLIB, BIAS, ...) with "cd X; make clean; cd ..", so make clean
         re-ran in Source itself, recursively, until the per-user process limit was reached.
@@ -48,6 +53,10 @@ ANNOUNCEMENT:
         g g > t t~, t > b w+ with boost_choice [5, -6].
     VD: Quantum Information library: new observable Get_Steering (two-qubit steering for 2 or 3
         measurements per site, 1510.08030).
+    DP: Reweighting: with 'change process' but no 'change model' in the reweight_card, the new matrix
+        element of a model supporting only the Feynman gauge (loop_qcd_qed_sm*) was silently computed
+        with loop_qcd_qed_sm (the 'set gauge unitary' line of the proc_card unloaded the model).
+        The model of the events is now reloaded. Workaround for older versions: 'change model <model>'.
 
 3.8.1 (XX/XX/XX):
     OM: LO: the final unweighting no longer truncates the events above the maximum
@@ -256,6 +265,14 @@ ANNOUNCEMENT:
           This feature also add OpenMP support for LO process (deactivated by default and which does not need the plugin).
       OM+JK+KM+KH+YJZ: implementation of the FD gauge via "set gauge FD" [2203.10440, 2405.01256]
 
+
+3.5.19 (XX/XX/XX):
+  OM: LO: the accept/reject numbers of the event unweighting (unwgt.f) came from a random generator that
+      was never seeded: every job of every run (gridpack runs included) used the same sequence, so its
+      deviations from uniformity never averaged out and biased the accepted events where the weights are
+      larger or smaller than average. Visible for short jobs, e.g. e+ e- > z h gridpack runs of 1000 events:
+      chi2/ndf of cos(theta_Z) and pT_H against LO of 47/29 and 57/29 with 2M events (25/29, 27/29 now).
+      They now come from the seeded phase-space generator.
 
 3.5.18 (06/11/26):
   OM: LO: the lower bound on shat used for the phase-space integration (smin) could be too high,
