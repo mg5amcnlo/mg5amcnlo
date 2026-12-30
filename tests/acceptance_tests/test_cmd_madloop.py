@@ -24,6 +24,8 @@ import copy
 import sys
 import logging
 import time
+import contextlib
+from unittest import mock
 import tests.IOTests as IOTests
 logger = logging.getLogger('test_cmd')
 
@@ -33,6 +35,8 @@ import madgraph.interface.master_interface as MGCmd
 import madgraph.interface.amcatnlo_run_interface as NLOCmd
 import madgraph.interface.launch_ext_program as launch_ext
 import madgraph.various.misc as misc
+import madgraph.loop.loop_exporters as loop_exporters
+import madgraph.various.banner as banner
 import tests.IOTests as IOTests
 import madgraph.various.lhe_parser as lhe_parser
 
@@ -185,6 +189,72 @@ class TestCmdLoop(unittest.TestCase):
             self.setup_logFile_for_logger('madgraph.check_cmd',restore=True)      
             raise
         self.setup_logFile_for_logger('madgraph.check_cmd',restore=True)
+
+    def test_ML_loop_filter_survives_a_boost(self):
+        """A loop amplitude vanishing for a W at rest need not vanish in
+        another frame, even when the main helicity filter is disabled.
+        """
+        with tempfile.TemporaryDirectory(prefix='madloop_frame_') as tmpdir:
+            output_dir = pjoin(tmpdir, 'MLProcess')
+            for command in ('set loop_optimized_output False --no_save',
+                            'import model loop_sm',
+                            'generate u d~ > w+ [virt=QCD]',
+                            'output %s -f' % output_dir):
+                self.interface.exec_cmd(command, errorhandling=False,
+                                        printcmd=False, precmd=True, postcmd=True)
+
+            proc_dir = pjoin(output_dir, 'SubProcesses', 'P0_udx_wp')
+            resources = pjoin(output_dir, 'SubProcesses', 'MadLoop5_resources')
+            with open(pjoin(proc_dir, 'proc_prefix.txt')) as stream:
+                prefix = stream.read().strip()
+            with open(pjoin(_pickle_path, 'madloop_loop_filter_frame_driver.f')) as stream:
+                driver = stream.read().replace('__PFX__', prefix)
+            # Use the generated makefile to link the driver with the same model,
+            # helicity amplitudes and reduction library as the standalone check.
+            with open(pjoin(proc_dir, 'check_sa.f'), 'w') as stream:
+                stream.write(driver)
+            for directory, command in (
+                    (pjoin(output_dir, 'Source'), ['make', 'libdhelas', 'libmodel']),
+                    (proc_dir, ['make', 'check'])):
+                build = subprocess.run(command, cwd=directory,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.assertEqual(build.returncode, 0, build.stdout.decode())
+
+            card_path = pjoin(output_dir, 'Cards', 'MadLoopParams.dat')
+            card = banner.MadLoopParam(card_path)
+            card['UseLoopFilter'] = True
+            card['MLReductionLib'] = '1'
+            card['CheckCycle'] = 3
+            # Test the loop filter independently of the main helicity filter:
+            # a guard nested inside HelicityFilterLevel != 0 misses level zero.
+            for level in (0, 2):
+                with self.subTest(HelicityFilterLevel=level):
+                    card['HelicityFilterLevel'] = level
+                    card.write(card_path)
+                    for name in ('HelFilter.dat', 'LoopFilter.dat'):
+                        filename = pjoin(resources, prefix + name)
+                        if os.path.exists(filename):
+                            os.remove(filename)
+                    run = subprocess.run([pjoin(proc_dir, 'check')], cwd=proc_dir,
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    out = run.stdout.decode()
+                    self.assertEqual(run.returncode, 0, out)
+                    results = [line.split() for line in out.splitlines()
+                               if line.startswith('RESULT ')]
+                    self.assertEqual(len(results), 1, out)
+                    values = [float(value) for value in results[0][1:]]
+                    self.assertEqual(len(values), 6, out)
+                    filtered, unfiltered = values[:3], values[3:]
+                    self.assertNotEqual(unfiltered[0], 0., out)
+                    for actual, expected in zip(filtered, unfiltered):
+                        self.assertLess(abs(actual - expected),
+                                        1e-10 * abs(expected), out)
+                    # MadLoop's Python initializer still requires this file
+                    # when the card requested filtering but all loops are kept.
+                    with open(pjoin(resources, prefix + 'LoopFilter.dat')) as stream:
+                        loop_filter = stream.read().split()
+                    self.assertTrue(loop_filter)
+                    self.assertEqual(set(loop_filter), {'T'})
 
     def test_ML_check_full_epem_ttx(self):
         """ Test that check full e+ e- > t t~ works fine """
@@ -691,6 +761,21 @@ class TestCmdLoop(unittest.TestCase):
             self.assertAlmostEqual(matrix_element_prod_and_decay[i], comparison.real)
 
 
+    def test_standalone_rw_tree_then_virt(self):
+        """The calls of a tree standalone_rw output (fk_ tag of the widths)
+        must not leak into the next MadLoop output (NLO reweighting)"""
+
+        self.do('import model loop_sm')
+        self.do('generate u u~ > e+ e-')
+        self.do('output standalone_rw %s -f' % pjoin(self.tmpdir, 'TREE'))
+        self.do('generate u u~ > e+ e- [virt=QCD]')
+        self.do('output standalone_rw %s -f' % pjoin(self.tmpdir, 'VIRT'))
+
+        born = open(pjoin(self.tmpdir, 'VIRT', 'SubProcesses', 'P0_uux_epem',
+                          'born_matrix.f')).read()
+        self.assertEqual([l.strip() for l in born.split('\n') if 'FK_' in l.upper()], [])
+        self.assertIn('MDL_MZ,MDL_WZ,', born)
+
     def test_density_mode_loop_induced_standalone1(self):
         """ Testing the density mode in standalone mode for loop induced.
             Process: g g > h [sqrvirt=QCD]
@@ -1063,6 +1148,33 @@ set matrix_normalisation False
             self.assertAlmostEqual(density_check[j].imag, rho_standalone[j].imag, places=7)
 
 
+# Tensor Integral Reduction libraries considered as installed by the IOTests
+# below. Which of them are available changes the generated code
+# (LOOPLIBS_AVAILABLE, the NINJA/COLLIER interfaces, QP_NLOOPLIB), so the
+# reference files must not depend on what is installed on the machine
+# running the test.
+IOTEST_TIR_AVAILABLE = ['iregi', 'ninja', 'collier']
+IOTEST_NINJA_QUAD_PREC = True
+
+@contextlib.contextmanager
+def pinned_tir_libraries(available=IOTEST_TIR_AVAILABLE,
+                         ninja_quad_prec=IOTEST_NINJA_QUAD_PREC):
+    """Generate the loop output as if exactly the TIR libraries in
+    'available' were installed (ninja with quadruple precision support if
+    ninja_quad_prec), without looking for, installing or compiling any of
+    them. Only usable for tests that do not compile the output."""
+
+    def link_TIR(self, targetPath, libpath, libname, tir_name='TIR'):
+        self.tir_available_dict[tir_name] = tir_name in available
+        return ''
+
+    with mock.patch.object(loop_exporters.LoopProcessOptimizedExporterFortranSA,
+                           'link_TIR', link_TIR), \
+         mock.patch.object(misc, 'get_ninja_quad_prec_support',
+                           lambda ninja_lib_path: ninja_quad_prec):
+        yield
+
+
 class TestCmdMatchBox(IOTests.IOTestManager):
     
     def setUp(self):
@@ -1073,13 +1185,6 @@ class TestCmdMatchBox(IOTests.IOTestManager):
         # Below the key is the name of the logger and the value is a tuple with
         # first the handlers and second the level.
         self.logger_saved_info = {}
-
-        # Select the Tensor Integral to include in the test
-        misc.deactivate_dependence('pjfry', cmd = self.interface, log='stdout')
-        misc.deactivate_dependence('samurai', cmd = self.interface, log='stdout')        
-        misc.deactivate_dependence('golem', cmd = self.interface, log='stdout')
-        misc.activate_dependence('ninja', cmd = self.interface, log='stdout',MG5dir=MG5DIR)
-        misc.activate_dependence('collier', cmd = self.interface, log='stdout',MG5dir=MG5DIR)
 
     @IOTests.createIOTest()
     def testIO_MatchBoxOutput(self):
@@ -1094,8 +1199,10 @@ class TestCmdMatchBox(IOTests.IOTestManager):
         output matchbox %(path)s/TEST -f
         """ % {'path': self.IOpath}
         
-        for line in cmd.split('\n'):
-            self.interface.exec_cmd(line)
+        # the Tensor Integral libraries are fixed (see pinned_tir_libraries)
+        with pinned_tir_libraries():
+            for line in cmd.split('\n'):
+                self.interface.exec_cmd(line)
  
     
 #===============================================================================
@@ -1115,14 +1222,10 @@ class IOTestMadLoopOutputFromInterface(IOTests.IOTestManager):
             interface.exec_cmd(cmd, errorhandling=False, printcmd=False, 
                                precmd=True, postcmd=True)
         
-        # Select the Tensor Integral to include in the test
-        misc.deactivate_dependence('pjfry', cmd = interface, log='stdout')
-        misc.deactivate_dependence('samurai', cmd = interface, log='stdout')        
-        misc.deactivate_dependence('golem', cmd = interface, log='stdout')
-        misc.activate_dependence('ninja', cmd = interface, log='stdout',MG5dir=MG5DIR)
-
-        run_cmd('generate g g > t t~ [virt=QCD]')
-        interface.onecmd('output %s -f' % str(pjoin(self.IOpath,'ggttx_IOTest')))
+        # the Tensor Integral libraries are fixed (see pinned_tir_libraries)
+        with pinned_tir_libraries():
+            run_cmd('generate g g > t t~ [virt=QCD]')
+            interface.onecmd('output %s -f' % str(pjoin(self.IOpath,'ggttx_IOTest')))
 
         #remove some function from some file:
         IOTests.IOTest.remove_f77_function_from_file(
