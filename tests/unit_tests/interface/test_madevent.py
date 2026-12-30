@@ -371,25 +371,19 @@ AlphaS_Type: ipol
         self.assertIn('AlphaS_NumFlavors: 5', open(global_info).read())
 
 
-class TestLinkLhapdf(unittest.TestCase):
-    """check that link_lhapdf knows the PDF sets of the LHAPDF installation and
-    those of the directories in LHAPDF_DATA_PATH"""
+class TestLhapdfDataPath(unittest.TestCase):
+    """check that the PDF sets of the LHAPDF installation and those of all the
+    directories in LHAPDF_DATA_PATH are known and can be copied"""
 
     def setUp(self):
         import madgraph.interface.common_run_interface as common_run
         self.common_run = common_run
         self.tmpdir = tempfile.mkdtemp(prefix='mg5_lhapdf_test')
-        self.libdir = pjoin(self.tmpdir, 'PROC', 'lib')
+        self.me_dir = pjoin(self.tmpdir, 'PROC')
+        self.libdir = pjoin(self.me_dir, 'lib')
         os.makedirs(self.libdir)
         self.installed = self.make_datadir('installed', {1: 'INSTALLED'})
-        # a fake lhapdf installation
         open(pjoin(self.tmpdir, 'libLHAPDF.a'), 'w').close()
-        self.lhapdf_config = pjoin(self.tmpdir, 'lhapdf-config')
-        with open(self.lhapdf_config, 'w') as fsock:
-            fsock.write('#!/bin/sh\ncase $1 in\n--version) echo 6.5.5;;\n'
-                        '--libdir) echo %s;;\n--datadir) echo %s;;\nesac\n'
-                        % (self.tmpdir, self.installed))
-        os.chmod(self.lhapdf_config, 0o755)
         self.saved_datapath = os.environ.pop('LHAPDF_DATA_PATH', None)
 
     def tearDown(self):
@@ -399,15 +393,25 @@ class TestLinkLhapdf(unittest.TestCase):
             os.environ['LHAPDF_DATA_PATH'] = self.saved_datapath
 
     def make_datadir(self, name, sets):
-        """a directory with a pdfsets.index for sets = {lhaid: name}"""
+        """a directory with the PDF sets = {lhaid: name} and their index"""
         datadir = pjoin(self.tmpdir, name)
         os.makedirs(datadir)
         with open(pjoin(datadir, 'pdfsets.index'), 'w') as fsock:
             fsock.writelines('%i %s 1\n' % item for item in sets.items())
+        for pdfset in sets.values():
+            os.makedirs(pjoin(datadir, pdfset))
+            with open(pjoin(datadir, pdfset, '%s.info' % pdfset), 'w') as fsock:
+                fsock.write('SetDesc: in %s\n' % name)
         return datadir
 
-    def get_sets(self, *datapath):
-        """{lhaid: name} known after link_lhapdf"""
+    def get_cmd(self, datapath=(), version='6.5.5'):
+        """a run interface after link_lhapdf, with a fake lhapdf installation"""
+        lhapdf_config = pjoin(self.tmpdir, 'lhapdf-config')
+        with open(lhapdf_config, 'w') as fsock:
+            fsock.write('#!/bin/sh\ncase $1 in\n--version) echo %s;;\n'
+                        '--libdir) echo %s;;\n--datadir|--pdfsets-path) echo %s;;\nesac\n'
+                        % (version, self.tmpdir, self.installed))
+        os.chmod(lhapdf_config, 0o755)
         if datapath:
             os.environ['LHAPDF_DATA_PATH'] = ':'.join(datapath)
         run_cmd = self.common_run.CommonRunCmd
@@ -416,27 +420,37 @@ class TestLinkLhapdf(unittest.TestCase):
             get_lhapdf_version = run_cmd.get_lhapdf_version
             get_lhapdf_pdfsets_list_static = staticmethod(run_cmd.get_lhapdf_pdfsets_list_static)
             get_lhapdf_pdfsets_list = run_cmd.get_lhapdf_pdfsets_list
+            get_lhapdf_pdfsetsdir_static = staticmethod(run_cmd.get_lhapdf_pdfsetsdir_static)
+            get_lhapdf_pdfsetsdir = run_cmd.get_lhapdf_pdfsetsdir
+            patch_lhapdf_info_file = staticmethod(run_cmd.patch_lhapdf_info_file)
             link_lhapdf = run_cmd.link_lhapdf
+            copy_lhapdf_set = run_cmd.copy_lhapdf_set
+            def install_lhapdf_pdfset(self, pdfsets_dir, filename):
+                raise AssertionError('download of %s' % filename)
         cmd = FakeRunCmd()
-        cmd.options = {'lhapdf': self.lhapdf_config}
+        cmd.me_dir = self.me_dir
+        cmd.options = {'lhapdf': lhapdf_config, 'cluster_local_path': None, 'run_mode': 2}
         cmd.make_opts_var = {}
         cmd.link_lhapdf(self.libdir)
-        return dict((lhaid, info['filename'])
-                    for lhaid, info in cmd.lhapdf_pdfsets.items())
+        return cmd
+
+    def assertSets(self, cmd, sets):
+        self.assertEqual(dict((lhaid, info['filename'])
+                              for lhaid, info in cmd.lhapdf_pdfsets.items()), sets)
 
     def test_without_data_path(self):
         """only the installed sets, also if the current directory has an index"""
         curdir = os.getcwd()
         os.chdir(self.make_datadir('current', {5: 'CURRENT'}))
         try:
-            self.assertEqual(self.get_sets(), {1: 'INSTALLED'})
+            self.assertSets(self.get_cmd(), {1: 'INSTALLED'})
         finally:
             os.chdir(curdir)
 
     def test_data_path(self):
         """the sets of LHAPDF_DATA_PATH are added to the installed ones"""
         extra = self.make_datadir('extra', {2: 'EXTRA'})
-        self.assertEqual(self.get_sets(extra), {1: 'INSTALLED', 2: 'EXTRA'})
+        self.assertSets(self.get_cmd([extra]), {1: 'INSTALLED', 2: 'EXTRA'})
 
     def test_data_path_list(self):
         """directories without index are skipped, the first one has priority"""
@@ -444,8 +458,29 @@ class TestLinkLhapdf(unittest.TestCase):
         os.makedirs(empty)
         first = self.make_datadir('first', {2: 'FIRST'})
         second = self.make_datadir('second', {2: 'SECOND', 3: 'OTHER'})
-        self.assertEqual(self.get_sets(empty, '', first, second),
-                         {1: 'INSTALLED', 2: 'FIRST', 3: 'OTHER'})
+        self.assertSets(self.get_cmd([empty, '', first, second]),
+                        {1: 'INSTALLED', 2: 'FIRST', 3: 'OTHER'})
+
+    def test_set_in_second_directory(self):
+        """a set of the second directory is listed when only the directory of
+        get_lhapdf_pdfsetsdir is given, and it is copied without a download"""
+        first = self.make_datadir('first', {2: 'FIRST'})
+        second = self.make_datadir('second', {3: 'OTHER'})
+        cmd = self.get_cmd([first, second])
+        pdfsets_dir = cmd.get_lhapdf_pdfsetsdir()
+        self.assertEqual(pdfsets_dir, first)
+        self.assertEqual(sorted(cmd.get_lhapdf_pdfsets_list(pdfsets_dir)), [2, 3])
+        cmd.copy_lhapdf_set([3], pdfsets_dir, require_local=False)
+        self.assertEqual(os.listdir(pjoin(self.libdir, 'PDFsets')), [])
+        cmd.copy_lhapdf_set([3], pdfsets_dir)
+        self.assertEqual(os.listdir(pjoin(self.libdir, 'PDFsets')), ['OTHER'])
+
+    def test_lhapdf5(self):
+        """LHAPDF 5 does not read LHAPDF_DATA_PATH and has another index"""
+        with open('%s.index' % self.installed, 'w') as fsock:
+            fsock.write('1 1 1 1 INSTALLED 1 1. 1. 1. 1. x\n')
+        extra = self.make_datadir('extra', {2: 'EXTRA'})
+        self.assertSets(self.get_cmd([extra], version='5.9.1'), {1: 'INSTALLED'})
 
 
 class TestPythia8MergingPlugin(unittest.TestCase):
