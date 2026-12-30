@@ -2328,7 +2328,10 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
                     elif __debug__ and line:
                         logger.debug(line[:-1])
                 if p.returncode !=0:
-                    logger.error("Reweighting failed")
+                    # The next steps (decay, shower, ...) can still run: only
+                    # record the failure, for the exit code of the launchers.
+                    self.last_error = self.InvalidCmd("Reweighting failed: the reweight process exited with code %s" % p.returncode)
+                    logger.error(str(self.last_error))
                     return
                 self.results = self.load_results_db()
                 # forbid this function to create an empty item in results.
@@ -2411,8 +2414,19 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
                         #stdout = open(pjoin(self.me_dir,'Events', self.run_name, 'reweight%s.log' % i),'w')
                         new_command.append('--multicore=wait')
                     mycluster.submit(prog=command[0], argument=new_command[1:], stdout=stdout, cwd=os.getcwd())
-                mycluster.wait(self.me_dir,update_status)
-                devnull.close()
+                try:
+                    mycluster.wait(self.me_dir,update_status)
+                except Exception as error:
+                    # as for a single core: the events are unchanged and the
+                    # next steps can still run
+                    self.last_error = error
+                    logger.error("Reweighting failed: %s" % error)
+                    for path in all_lhe:
+                        if os.path.exists(path):
+                            os.remove(path)
+                    return
+                finally:
+                    devnull.close()
                 logger.info("Collect and combine the various output file.")
 
                 if reweight_mode == 'density':
