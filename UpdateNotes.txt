@@ -4,19 +4,24 @@ ANNOUNCEMENT:
    2.9.X version has a LONG TERM STABLE IS now an end of life for bug fixing/support since december 2025.
    A new LTS (based on current 3.5.X) is starting now and will act as stable release for the coming years.
 
-3.5.19 (XX/XX/XX):
-  OM: NLO: the finite part of the virtual of an external OLP (set OLP GoSam) was silently dropped from the
-      NLO computation in the 3.X versions (2.9.X is not affected).
-      Such an OLP can only be used with a single combination of coupling orders at NLO: the code now stops
-      otherwise. Thanks to wkotlarski (github issue #524).
-  OM: LO: the accept/reject numbers of the event unweighting (unwgt.f) came from a random generator that
-      was never seeded: every job of every run (gridpack runs included) used the same sequence, so its
-      deviations from uniformity never averaged out and biased the accepted events where the weights are
-      larger or smaller than average. Visible for short jobs, e.g. e+ e- > z h gridpack runs of 1000 events:
-      chi2/ndf of cos(theta_Z) and pT_H against LO of 47/29 and 57/29 with 2M events (25/29, 27/29 now).
-      They now come from the seeded phase-space generator.
-
-3.5.18 (06/11/26):
+3.5.18 (30/12/26):
+  OM: MLM: a massless quark above maxjetflavor is now refused (e.g. massless b with maxjetflavor=4): it
+      could be reweighted with the PDF of another flavour (#456).
+  OM: Rivet: fix a crash for MLM runs and the name of the weight for MLM/CKKW-L (#457).
+  OM: NLO: the finite part of the virtual of an external OLP (set OLP GoSam) was dropped in the 3.X versions.
+      Such an OLP now needs a single combination of coupling orders. Thanks to wkotlarski (#524).
+  OM: LO: the random numbers of the event unweighting were never seeded: every job used the same sequence,
+      which biased the distributions of short jobs (e.g. gridpack runs of 1000 events).
+  OM: LO: a read-only gridpack can again be run several times at once (it stopped with PermissionError and
+      gave no events). Each job of such a run was also done 16 times.
+  OM: LO: cross-section 3 times too low for channels with more than one t-channel propagator when the
+      integration is split (loop-induced on several cores, or survey_splitting). Thanks to Francisco Alonso.
+  OM: LO: fix zero cross-sections with some linkers (e.g. mold). Thanks to Juan Miguel Carceller.
+  LJ: Reweighting (NLO mode): the virtual was evaluated with the original param_card, all the weights were
+      zero without PDF (e.g. e+ e-) and most of them for antiproton beams.
+  OM: Reweighting: fix a crash with 'change process'/'change model' (seen on mac).
+  OM: PDF sets found via LHAPDF_DATA_PATH are now accepted. Thanks to Sakib Rahman.
+  OM: Loop-induced: fix the crash "Unknown PDLABEL" with pdlabel=lhapdf (#481).
   OM: LO: the lower bound on shat used for the phase-space integration (smin) could be too high,
       never generating part of the allowed phase space (cross-section too low):
       - ihtmin (inclusive Ht, jets+b) was attributed to the b-quarks alone, on top of the jet cuts
@@ -26,10 +31,10 @@ ANNOUNCEMENT:
       - cutuse=1 (only one of the ptjNmin has to be satisfied);
       - mmll for non same-flavour opposite-sign leptons, ptllmin without a pair to apply it to,
         mmnl for more than two leptons/neutrinos.
-  OM: NLO: the real emission reused the matrix element of one helicity for another whenever the two agreed
-      on the first few  phase-space point. Some only agree when the momenta come in the c.m. frame of the real
-       p p > w+ j [QCD] (fixed order) came outc+0.6% to +4.5% too high (u d~ > w+ g up to +25%), 
-       p p > z j [QCD] is affected the same way.
+ OM: NLO: the real emission reused the matrix element of one helicity for another when the two agreed on
+      the first few phase-space points only by accident (c.m. frame of the real).
+      p p > w+ j [QCD] (fixed order) came out +0.6% to +4.5% too high (u d~ > w+ g up to +25%),
+      p p > z j [QCD] is affected the same way.
   OM: MadLoop: the helicity filter is now disabled for all 2>1 and 1>2 processes (it was for spin-2 only),
       as for the tree-level standalone output.
   OM: scalefact not applied to beam 2’s μF (#454, reweight.f). This happens with fixed_fac_scale1=T,     
