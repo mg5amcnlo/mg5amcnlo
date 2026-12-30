@@ -357,5 +357,52 @@ class TestMeFrameConvention(unittest.TestCase):
                 self.assertAlmostEqual(comp, 0., places=8)
 
 
+class _ProtonPDF(object):
+    """xfxQ2 of a proton: more u than u~, no lepton"""
+
+    density = {2: 5., -2: 1., 21: 7.}
+
+    def xfxQ2(self, pdg, x, q2):
+        return x * self.density.get(pdg, 0.)
+
+
+class TestReweightOrderingNLOWeight(unittest.TestCase):
+    """PDF and param_card used by the NLO mode of the reweighting"""
+
+    def combine(self, lpp, pdgs):
+        """weight of one <mgrwgt> line with a matrix-element weight of 2"""
+        rw = reweight_interface.ReweightInterface.__new__(
+            reweight_interface.ReweightInterface)
+        rw.exitted = True # nothing to do in __del__
+        rw.lpp = lpp
+        pdf = _ProtonPDF() if any(lpp) else None
+        return rw.combine_wgt_local([(1e4, 1e4, 1e4)], [pdgs], [(0.1, 0.2)],
+                                    [(2., 0., 0.)], [1.], [0], pdf)[0]
+
+    def test_reweight_ordering_pdf_factor(self):
+        """no PDF for lpp=0, charge conjugation for an antiproton"""
+
+        # e+ e- without PDF: was zero for all events
+        self.assertAlmostEqual(self.combine((0, 0), (-11, 11)), 2.)
+        # p p
+        self.assertAlmostEqual(self.combine((1, 1), (2, -2)), 2. * 5. * 1.)
+        self.assertAlmostEqual(self.combine((1, 1), (21, 21)), 2. * 7. * 7.)
+        # p p~: the u~ of the antiproton is like the u of the proton
+        self.assertAlmostEqual(self.combine((1, -1), (2, -2)), 2. * 5. * 5.)
+        self.assertAlmostEqual(self.combine((1, -1), (21, 21)), 2. * 7. * 7.)
+        # only one beam with PDF
+        self.assertAlmostEqual(self.combine((0, 1), (11, 2)), 2. * 5.)
+
+    def test_reweight_ordering_param_card_of_library(self):
+        """the libraries of the new hypothesis get the new param_card"""
+
+        new = reweight_interface.ReweightInterface.use_new_param_card
+        for name in ['rw_me', 'rw_mevirt']:
+            self.assertFalse(new(name, 2))
+            self.assertTrue(new(name, 3))
+            # change process/model: only the tag 2 is loaded
+            self.assertTrue(new(name + '_2', 2))
+
+
 if __name__ == '__main__':
     unittest.main()
