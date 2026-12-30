@@ -169,18 +169,7 @@ C VARIABLES FOR KT CUT
       DOUBLE PRECISION PTNOW,COSTH,PABS1,PABS2
       DOUBLE PRECISION ETA1,ETA2,COSH_DETA,COS_DPHI,KT1SQ,KT2SQ, DPHI
 
-      double precision etmin(nincoming+1:nexternal),etamax(nincoming+1:nexternal)
-      double precision emin(nincoming+1:nexternal)
-      double precision                    r2min(nincoming+1:nexternal,nincoming+1:nexternal)
-      double precision s_min(nexternal,nexternal)
-      double precision etmax(nincoming+1:nexternal),etamin(nincoming+1:nexternal)
-      double precision emax(nincoming+1:nexternal)
-      double precision r2max(nincoming+1:nexternal,nincoming+1:nexternal)
-      double precision s_max(nexternal,nexternal)
-      double precision ptll_min(nexternal,nexternal),ptll_max(nexternal,nexternal)
-      double precision inclHtmin,inclHtmax
-      common/to_cuts/  etmin, emin, etamax, r2min, s_min,
-     $     etmax, emax, etamin, r2max, s_max, ptll_min, ptll_max, inclHtmin,inclHtmax
+      include 'to_cuts.inc'
 
       double precision ptjmin4(4),ptjmax4(4),htjmin4(2:4),htjmax4(2:4)
       logical jetor
@@ -641,7 +630,7 @@ C       TO APPLY A CUT FOR JUST A SINGLE MASSIVE PARTICLE IN THE FINAL STATE.
         NMASSLESS = 0
         DO I=NINCOMING+1,NEXTERNAL
           if(is_pdg_for_merging_cut(i) .and. .not. from_decay(I) .and.
-     &                        is_a_j(i).or.is_a_b(i)) then
+     &                        (is_a_j(i).or.is_a_b(i))) then
             NMASSLESS = NMASSLESS + 1
           ENDIF
         ENDDO
@@ -743,7 +732,7 @@ C       THIS CUT WILL ONLY APPLY TO THE TWO-MASSLESS PARTICLE STATE.
         NMASSLESS = 0
         DO I=NINCOMING+1,NEXTERNAL
           if(is_pdg_for_merging_cut(i) .and. .not. from_decay(I) .and. 
-     &                          is_a_j(i).or.is_a_b(i)) THEN
+     &                          (is_a_j(i).or.is_a_b(i))) THEN
             NMASSLESS = NMASSLESS + 1
           ENDIF
         ENDDO

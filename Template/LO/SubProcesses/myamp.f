@@ -272,11 +272,7 @@ c
       include 'vector.inc'
       include 'run.inc'
 
-      double precision etmin(nincoming+1:nexternal),etamax(nincoming+1:nexternal)
-      double precision emin(nincoming+1:nexternal)
-      double precision                    r2min(nincoming+1:nexternal,nincoming+1:nexternal)
-      double precision s_min(nexternal,nexternal)
-      common/to_cuts/  etmin, emin, etamax, r2min, s_min
+      include 'to_cuts.inc'
 
       double precision xqcutij(nexternal,nexternal),xqcuti(nexternal)
       common/to_xqcuts/xqcutij,xqcuti
@@ -539,6 +535,11 @@ c            write(*,*) 'Using 2',l2,x2
             xo = min(x1,x2)
 
 c           Use 1/10000 of sqrt(s) as minimum, to always get integration
+c           The first t-channel invariant is sampled as -t/stot, the next
+c           ones relative to [tmin,tmax] whose size is ~shat (one_tree in
+c           genps.f): xo/stot is then the smallest value they can take
+c           (shat=stot), the right floor for the preset (a larger value
+c           based on the minimal shat starves the high shat events)
             xo = xo*xo/stot
             if (xo.eq.0d0)then
                xo=1/10000d0
