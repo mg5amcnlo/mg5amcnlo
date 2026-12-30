@@ -43,6 +43,8 @@ c
       DOUBLE PRECISION CUMULATED_TIMING
       COMMON/GENERAL_STATS/CUMULATED_TIMING
 
+      integer           use_cut
+      common /to_weight/use_cut
 c
 c     PARAM_CARD
 c
@@ -180,7 +182,9 @@ c
          endif
       enddo
 c      ncall =  ncall * max(1., min(3., (nb_tchannel+1.)/2.))
-      if (nb_tchannel.gt.1) then
+c     A partial job (grid mode -2) does exactly one iteration and
+c     combine_grid.py assumes itmax=1 for its weights.
+      if (nb_tchannel.gt.1.and.use_cut.ne.-2) then
 c         itmin = itmin + 1
          itmax = itmax + 2
       endif
