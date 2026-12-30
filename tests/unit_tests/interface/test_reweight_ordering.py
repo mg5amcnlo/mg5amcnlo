@@ -279,7 +279,7 @@ class _ProtonPDF(object):
 
 
 class TestReweightOrderingNLOWeight(unittest.TestCase):
-    """PDF used by the NLO mode of the reweighting"""
+    """PDF and param_card used by the NLO mode of the reweighting"""
 
     def combine(self, lpp, pdgs):
         """weight of one <mgrwgt> line with a matrix-element weight of 2"""
@@ -304,6 +304,16 @@ class TestReweightOrderingNLOWeight(unittest.TestCase):
         self.assertAlmostEqual(self.combine((1, -1), (21, 21)), 2. * 7. * 7.)
         # only one beam with PDF
         self.assertAlmostEqual(self.combine((0, 1), (11, 2)), 2. * 5.)
+
+    def test_reweight_ordering_param_card_of_library(self):
+        """the libraries of the new hypothesis get the new param_card"""
+
+        new = reweight_interface.ReweightInterface.use_new_param_card
+        for name in ['rw_me', 'rw_mevirt']:
+            self.assertFalse(new(name, 2))
+            self.assertTrue(new(name, 3))
+            # change process/model: only the tag 2 is loaded
+            self.assertTrue(new(name + '_2', 2))
 
 
 if __name__ == '__main__':

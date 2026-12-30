@@ -915,7 +915,7 @@ class ReweightInterface(extended_cmd.Cmd):
 
             with misc.chdir(pjoin(os.path.dirname(rw_dir), path)):
                 with misc.stdchannel_redirected(sys.stdout, os.devnull):                    
-                    if 'rw_me_' in path or tag == 3:
+                    if self.use_new_param_card(path, tag):
                         param_card = self.new_param_card
                     else:
                         param_card = check_param_card.ParamCard(self.orig_param_card_text)
@@ -963,6 +963,14 @@ class ReweightInterface(extended_cmd.Cmd):
         return param_card_iterator, tag_name
 
         
+    @staticmethod
+    def use_new_param_card(path, tag):
+        """True if the library is the one of the new hypothesis: either the second
+        library (tag 3) of the original process or the one of a new process/model,
+        for the tree (rw_me_<N>) and for the virtual (rw_mevirt_<N>)."""
+
+        return tag == 3 or path.startswith(('rw_me_', 'rw_mevirt_'))
+
     def do_set(self, line):
         "Not in help"
         
