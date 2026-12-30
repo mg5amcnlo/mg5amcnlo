@@ -4,6 +4,10 @@ ANNOUNCEMENT:
    2.9.X version has a LONG TERM STABLE IS now an end of life for bug fixing/support since december 2025.
    A new LTS (based on current 3.5.X) is starting now and will act as stable release for the coming years.
 
+3.5.19 (XX/XX/XX):
+  HS: gamma-UPC: wrong photon-photon luminosity in collisions of two different nuclei (the profile of beam 1
+      was used for beam 2). Identical beams (e.g. PbPb) are not affected.
+
 3.5.18 (30/12/26):
   OM: MLM: a massless quark above maxjetflavor is now refused (e.g. massless b with maxjetflavor=4): it
       could be reweighted with the PDF of another flavour (#456).
