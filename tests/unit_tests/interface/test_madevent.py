@@ -371,6 +371,83 @@ AlphaS_Type: ipol
         self.assertIn('AlphaS_NumFlavors: 5', open(global_info).read())
 
 
+class TestLinkLhapdf(unittest.TestCase):
+    """check that link_lhapdf knows the PDF sets of the LHAPDF installation and
+    those of the directories in LHAPDF_DATA_PATH"""
+
+    def setUp(self):
+        import madgraph.interface.common_run_interface as common_run
+        self.common_run = common_run
+        self.tmpdir = tempfile.mkdtemp(prefix='mg5_lhapdf_test')
+        self.libdir = pjoin(self.tmpdir, 'PROC', 'lib')
+        os.makedirs(self.libdir)
+        self.installed = self.make_datadir('installed', {1: 'INSTALLED'})
+        # a fake lhapdf installation
+        open(pjoin(self.tmpdir, 'libLHAPDF.a'), 'w').close()
+        self.lhapdf_config = pjoin(self.tmpdir, 'lhapdf-config')
+        with open(self.lhapdf_config, 'w') as fsock:
+            fsock.write('#!/bin/sh\ncase $1 in\n--version) echo 6.5.5;;\n'
+                        '--libdir) echo %s;;\n--datadir) echo %s;;\nesac\n'
+                        % (self.tmpdir, self.installed))
+        os.chmod(self.lhapdf_config, 0o755)
+        self.saved_datapath = os.environ.pop('LHAPDF_DATA_PATH', None)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        os.environ.pop('LHAPDF_DATA_PATH', None)
+        if self.saved_datapath is not None:
+            os.environ['LHAPDF_DATA_PATH'] = self.saved_datapath
+
+    def make_datadir(self, name, sets):
+        """a directory with a pdfsets.index for sets = {lhaid: name}"""
+        datadir = pjoin(self.tmpdir, name)
+        os.makedirs(datadir)
+        with open(pjoin(datadir, 'pdfsets.index'), 'w') as fsock:
+            fsock.writelines('%i %s 1\n' % item for item in sets.items())
+        return datadir
+
+    def get_sets(self, *datapath):
+        """{lhaid: name} known after link_lhapdf"""
+        if datapath:
+            os.environ['LHAPDF_DATA_PATH'] = ':'.join(datapath)
+        run_cmd = self.common_run.CommonRunCmd
+        class FakeRunCmd(object):
+            get_lhapdf_version_static = staticmethod(run_cmd.get_lhapdf_version_static)
+            get_lhapdf_version = run_cmd.get_lhapdf_version
+            get_lhapdf_pdfsets_list_static = staticmethod(run_cmd.get_lhapdf_pdfsets_list_static)
+            get_lhapdf_pdfsets_list = run_cmd.get_lhapdf_pdfsets_list
+            link_lhapdf = run_cmd.link_lhapdf
+        cmd = FakeRunCmd()
+        cmd.options = {'lhapdf': self.lhapdf_config}
+        cmd.make_opts_var = {}
+        cmd.link_lhapdf(self.libdir)
+        return dict((lhaid, info['filename'])
+                    for lhaid, info in cmd.lhapdf_pdfsets.items())
+
+    def test_without_data_path(self):
+        """only the installed sets, also if the current directory has an index"""
+        curdir = os.getcwd()
+        os.chdir(self.make_datadir('current', {5: 'CURRENT'}))
+        try:
+            self.assertEqual(self.get_sets(), {1: 'INSTALLED'})
+        finally:
+            os.chdir(curdir)
+
+    def test_data_path(self):
+        """the sets of LHAPDF_DATA_PATH are added to the installed ones"""
+        extra = self.make_datadir('extra', {2: 'EXTRA'})
+        self.assertEqual(self.get_sets(extra), {1: 'INSTALLED', 2: 'EXTRA'})
+
+    def test_data_path_list(self):
+        """directories without index are skipped, the first one has priority"""
+        empty = pjoin(self.tmpdir, 'empty')
+        os.makedirs(empty)
+        first = self.make_datadir('first', {2: 'FIRST'})
+        second = self.make_datadir('second', {2: 'SECOND', 3: 'OTHER'})
+        self.assertEqual(self.get_sets(empty, '', first, second),
+                         {1: 'INSTALLED', 2: 'FIRST', 3: 'OTHER'})
+
+
 class TestPythia8MergingPlugin(unittest.TestCase):
     """Since Pythia8 8.318, main164 loads its merging hook as a plugin, with
     a readString that Pythia8 ignores after reading a card with Main:subrun
