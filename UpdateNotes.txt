@@ -7,6 +7,8 @@ ANNOUNCEMENT:
 3.5.19 (XX/XX/XX):
   HS: gamma-UPC: wrong photon-photon luminosity in collisions of two different nuclei (the profile of beam 1
       was used for beam 2). Identical beams (e.g. PbPb) are not affected.
+  HS+OM: gamma-UPC: wrong photon-photon luminosity for A+p (nucleus as beam 1) with the ChFF flux.
+      p+A and the EDFF flux are not affected.
 
 3.5.18 (30/12/26):
   OM: MLM: a massless quark above maxjetflavor is now refused (e.g. massless b with maxjetflavor=4): it
