@@ -47,9 +47,8 @@ class TestMultiCoreFailure(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertIn('non zero status', result[0])
 
-        # and without failure all the jobs are done
+        # the next submission does not see that failure
         done = []
-        multicore = cluster.MultiCore(nb_core=2, cluster_temp_path=None)
         for _ in range(5):
             multicore.submit('true')
         multicore.wait('', lambda idle, run, nb: done.append(nb))
