@@ -4434,6 +4434,10 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
                  stdout = subprocess.PIPE).stdout.read().decode(errors='ignore').strip()
         
         self.lhapdf_pdfsets = self.get_lhapdf_pdfsets_list(pdfsetsdir)
+        # LHAPDF also reads the sets in LHAPDF_DATA_PATH (the first directory has priority)
+        for path in reversed(os.environ.get('LHAPDF_DATA_PATH', '').split(':')):
+            if path and os.path.exists(pjoin(path, 'pdfsets.index')):
+                self.lhapdf_pdfsets.update(self.get_lhapdf_pdfsets_list(path))
         # link the static library in lib
         lhalib = 'libLHAPDF.a'
 
