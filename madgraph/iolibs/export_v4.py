@@ -1534,10 +1534,12 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
                     return "%id0/%id0" % (frac.numerator, frac.denominator)
             elif frac.real == frac:
                 #misc.sprint(frac.real, frac)
-                return ('%.15e' % frac.real).replace('e','d')
+                # +0.0 maps -0.0 to 0.0: the sign of a zero from complex
+                # arithmetic depends on the Python version (3.14 changed it)
+                return ('%.15e' % (frac.real + 0.0)).replace('e','d')
                 #str(float(frac.real)).replace('e','d')
             else:
-                return ('(%.15e,%.15e)' % (frac.real, frac.imag)).replace('e','d')
+                return ('(%.15e,%.15e)' % (frac.real + 0.0, frac.imag + 0.0)).replace('e','d')
                 #str(frac).replace('e','d').replace('j','*imag1')
                 
         
@@ -3248,7 +3250,11 @@ class ProcessExporterFortranMW(ProcessExporterFortran):
         2) Adding the definition of cut_bw at the file.
         """
         
-        template = open(pjoin(MG5DIR,'Template','LO','SubProcesses','cuts.f'))
+        template = open(pjoin(MG5DIR,'Template','LO','SubProcesses','cuts.f')).read()
+        # MW does not link to_cuts.inc, so inline it
+        to_cuts = open(pjoin(MG5DIR,'Template','LO','SubProcesses','to_cuts.inc')).read()
+        template = template.replace("      include 'to_cuts.inc'\n", to_cuts)
+        template = template.splitlines(True)
         
         text = StringIO()
         #1) remove all dependencies in ickkw >1:
@@ -4288,6 +4294,7 @@ class ProcessExporterFortranME(ProcessExporterFortran):
                      'setscales.f',
                      'sudakov.inc',
                      'symmetry.f',
+                     'to_cuts.inc',
                      'unwgt.f',
                      'dummy_fct.f'
                      ]
