@@ -1048,8 +1048,12 @@ class ReweightInterface(extended_cmd.Cmd):
 
         if self.has_nlo and self.rwgt_mode != "LO":
             if not hasattr(self,'pdf'):
-                lhapdf = misc.import_python_lhapdf(self.mg5cmd.options['lhapdf'])
-                self.pdf = lhapdf.mkPDF(self.banner.run_card.get_lhapdf_id())
+                self.lpp = self.get_lpp()
+                if any(self.lpp):
+                    lhapdf = misc.import_python_lhapdf(self.mg5cmd.options['lhapdf'])
+                    self.pdf = lhapdf.mkPDF(self.banner.run_card.get_lhapdf_id())
+                else:
+                    self.pdf = None # no beam with PDF
                 
             return self.calculate_nlo_weight(event)
         
@@ -1220,6 +1224,21 @@ class ReweightInterface(extended_cmd.Cmd):
         return final_weight 
 
 
+    def get_lpp(self):
+        """type of the two beams (0: no PDF)"""
+
+        return (self.banner.run_card['lpp1'], self.banner.run_card['lpp2'])
+
+    @staticmethod
+    def get_pdf_factor(pdf, lpp, pdg, bjx, muf2):
+        """PDF of the parton pdg in the beam lpp. pdf is the one of the proton."""
+
+        if lpp == 0:
+            return 1. # beam without PDF
+        elif lpp == -1 and pdg not in (21, 22):
+            pdg = -pdg # antiproton
+        return pdf.xfxQ2(pdg, bjx, muf2)/bjx
+
     def combine_wgt_local(self, scale2s, pdgs, bjxs, base_wgts, gss, qcdpowers, pdf):
 
         wgt = 0.
@@ -1227,9 +1246,8 @@ class ReweightInterface(extended_cmd.Cmd):
         for (scale2, pdg, bjx, base_wgt, gs, qcdpower) in   zip(scale2s, pdgs, bjxs, base_wgts, gss, qcdpowers):
             Q2, mur2, muf2 = scale2 #Q2 is Ellis-Sexton scale
             #misc.sprint(Q2, mur2, muf2, base_wgt, gs, qcdpower)
-            pdf1 = pdf.xfxQ2(pdg[0], bjx[0], muf2)/bjx[0]
-            pdf2 = pdf.xfxQ2(pdg[1], bjx[1], muf2)/bjx[1]
-            alphas = pdf.alphasQ2(mur2)
+            pdf1 = self.get_pdf_factor(pdf, self.lpp[0], pdg[0], bjx[0], muf2)
+            pdf2 = self.get_pdf_factor(pdf, self.lpp[1], pdg[1], bjx[1], muf2)
             tmp = base_wgt[0] + base_wgt[1] * math.log(mur2/Q2) + base_wgt[2] * math.log(muf2/Q2)
             tmp *= gs**qcdpower*pdf1*pdf2
             wgt += tmp
@@ -1700,8 +1718,9 @@ class ReweightInterface(extended_cmd.Cmd):
             raise Exception("NLO reweighting requires LHAPDF to work correctly")
 
         # Download LHAPDF SET
-        common_run_interface.CommonRunCmd.install_lhapdf_pdfset_static(\
-            mgcmd.options['lhapdf'], None, self.banner.run_card.get_lhapdf_id())
+        if any(self.get_lpp()):
+            common_run_interface.CommonRunCmd.install_lhapdf_pdfset_static(\
+                mgcmd.options['lhapdf'], None, self.banner.run_card.get_lhapdf_id())
         
         # now store the id information             
         if False:
@@ -1898,8 +1917,9 @@ class ReweightInterface(extended_cmd.Cmd):
                 raise Exception("NLO_tree reweighting requires LHAPDF to work correctly")
             
             # Download LHAPDF SET
-            common_run_interface.CommonRunCmd.install_lhapdf_pdfset_static(\
-                mgcmd.options['lhapdf'], None, self.banner.run_card.get_lhapdf_id())
+            if any(self.get_lpp()):
+                common_run_interface.CommonRunCmd.install_lhapdf_pdfset_static(\
+                    mgcmd.options['lhapdf'], None, self.banner.run_card.get_lhapdf_id())
             
                 
              
