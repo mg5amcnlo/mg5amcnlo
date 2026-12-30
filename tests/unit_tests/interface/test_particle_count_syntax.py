@@ -65,6 +65,36 @@ class ParticleCountSyntaxTest(unittest.TestCase):
         proc = self.extract('e+ e- > mu+ mu- QED=2 / a')
         self.assertEqual(proc.get('particle_count_constraints'), [])
 
+    def test_coupling_order_after_the_forbidden_list(self):
+        for order in ['WEIGHTED<=4', 'QED<=2', 'QCD^2<=4']:
+            proc = self.extract('u u~ > e+ e- / a z>=1 %s' % order)
+            self.assertEqual(proc.get('forbidden_particles'), [22])
+            self.assertEqual(proc.get('particle_count_constraints'),
+                             [('z', (23,), '>=', 1)])
+            proc = self.extract('u u~ > e+ e- / a %s' % order)
+            self.assertEqual(proc.get('particle_count_constraints'), [])
+
+    def test_decay_chain(self):
+        # the '>' of a decay written with pdg codes is not a constraint
+        for line in ['21 21 > 6 -6 / 22, 6 > 5 24',
+                     '21 21 > 6 -6 / 22, (6 > 5 24, 24 > -11 12)']:
+            self.cmd.check_process_format(line)
+            proc = self.cmd.extract_decay_chain_process(line)[0]
+            self.assertEqual(proc.get('forbidden_particles'), [22])
+            self.assertEqual(proc.get('particle_count_constraints'), [])
+            self.assertEqual([leg.get('ids') for leg in
+                              proc.get('decay_chains')[0].get('legs')],
+                             [[6], [5], [24]])
+        # each process of the chain has its own constraints
+        line = 'u u~ > t t~ / a z>=1, t > b w+ / g<=0'
+        self.cmd.check_process_format(line)
+        proc = self.cmd.extract_decay_chain_process(line)[0]
+        self.assertEqual(proc.get('particle_count_constraints'),
+                         [('z', (23,), '>=', 1)])
+        self.assertEqual(
+            proc.get('decay_chains')[0].get('particle_count_constraints'),
+            [('g', (21,), '<=', 0)])
+
     def test_constraints_filter_generated_diagrams(self):
         # gamma and Z exchange diagrams
         self.cmd.exec_cmd('generate e+ e- > mu+ mu-')

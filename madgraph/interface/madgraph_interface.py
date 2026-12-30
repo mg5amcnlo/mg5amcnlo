@@ -1147,6 +1147,21 @@ class CheckValidForCmd(cmd.CheckCmd):
     _particle_count_constraint = re.compile(
         r'(?<![\w~+\-.=<>^*])([A-Za-z0-9_~+\-]+?)\s*(>=|<=|<|>)\s*(\d+)(?![\w.=<>])')
 
+    @classmethod
+    def _sub_particle_count_constraints(cls, repl, line):
+        """Replace the multiplicity constraints of a process line. They are only
+        looked for in the forbidden list of each process of a decay chain (from
+        its '/' to the next comma or parenthesis): the '>' of the decay
+        '/ a, 6 > 5 24' is not a constraint."""
+
+        out = []
+        for piece in re.split(r'([,()])', line):
+            head, slash, forbidden = piece.partition('/')
+            if slash:
+                forbidden = cls._particle_count_constraint.sub(repl, forbidden)
+            out.append(head + slash + forbidden)
+        return ''.join(out)
+
     def check_generate(self, args):
         """check the validity of args"""
 
@@ -1179,11 +1194,8 @@ class CheckValidForCmd(cmd.CheckCmd):
         """ check the validity of the string given to describe a format """
 
         # Multiplicity constraints of the forbidden list contain '>' operators
-        # which must not be counted as process separators. They can only be
-        # present after the '/', so leave the process arrows untouched.
-        if '/' in process:
-            head, tail = process.split('/', 1)
-            process = head + '/' + self._particle_count_constraint.sub(' ', tail)
+        # which must not be counted as process separators.
+        process = self._sub_particle_count_constraints(' ', process)
 
         #check balance of paranthesis
         if process.count('(') != process.count(')'):
@@ -5157,15 +5169,18 @@ This implies that with decay chains:
         # (see diagram_generation.Amplitude.apply_particle_count_constraints).
         count_constraints = []
         if '/' in line and self._curr_model:
-            order_names = self._curr_model.get('coupling_orders')
             model = self._curr_model
+            # coupling orders can also follow the forbidden list
+            order_names = set(order.lower() for order in
+                                               model.get('coupling_orders'))
+            order_names.add('weighted')
 
             def _extract_count_constraint(match):
                 name, operator, value = match.groups()
+                if name.lower() in order_names:
+                    return match.group(0)
                 if not model['case_sensitive']:
                     name = name.lower()
-                if name in order_names or name.upper() in order_names:
-                    return match.group(0)
                 if model['particles'].get_copy(name) is None and \
                                         name not in self._multiparticles:
                     raise self.InvalidCmd('No particle %s in model (particle' % name + \
@@ -5173,12 +5188,10 @@ This implies that with decay chains:
                 count_constraints.append((name, operator, int(value)))
                 return ' '
 
+            line = self._sub_particle_count_constraints(
+                                              _extract_count_constraint, line)
             head, forbidden_part = line.split('/', 1)
-            forbidden_part = self._particle_count_constraint.sub(
-                                       _extract_count_constraint, forbidden_part)
-            if forbidden_part.strip():
-                line = head + '/' + forbidden_part
-            else:
+            if not forbidden_part.strip():
                 line = head
 
         # Check basic validity of the line
