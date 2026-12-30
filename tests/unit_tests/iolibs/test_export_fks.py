@@ -18,6 +18,7 @@ from __future__ import absolute_import
 import copy
 import fractions
 import os 
+import re
 import sys
 import tempfile
 import glob
@@ -410,3 +411,53 @@ class TestFKSOutput(unittest.TestCase):
 
 
 
+
+
+class TestFKSTemplates(unittest.TestCase):
+    """Checks on the Fortran templates of the FKS output"""
+
+    def test_born_cnt_divides_by_denom_after_helicity_loop(self):
+        """BORN_CNT divides BORNS by DENOM once, after the glu_ij loop.
+
+        Inside the loop, the ihel=-1 slot was divided again by the ihel=+1
+        pass, so ANS(1,:) was wrong whenever DENOM.ne.1: e.g. the extra
+        counterterms a g > t t~ g and g g > t t~ a (DENOM=3) of
+        g g > t t~ g QCD^2=6 QED^2=2 [real=QCD QED] failed the collinear
+        test at QCD^4 QED^4, the real over the counterterm going to 1.44.
+        """
+
+        template = os.path.join(
+            root_path, os.path.pardir, os.path.pardir,
+            'madgraph', 'iolibs', 'template_files',
+            'born_cnt_splitorders_fks.inc')
+        # Executable statements only (comment lines as FortranWriter reads
+        # them, trailing ! comments), upper case and without blanks.
+        code = []
+        with open(template) as stream:
+            for line in stream:
+                if re.match(r'([cC*](\s|$)|\s*!)', line):
+                    continue
+                statement = re.sub(r'\s+', '', line.split('!')[0]).upper()
+                if statement:
+                    code.append(statement)
+        start = next(i for i, statement in enumerate(code)
+                     if statement.startswith('SUBROUTINEBORN_CNT%(PROC_PREFIX)S('))
+        body = code[start:code.index('END', start)]
+        # Last statement of the helicity loop over glu_ij.
+        loop_end = body.index('DOIHEL=-1,1,2')
+        depth = 0
+        for loop_end in range(loop_end, len(body)):
+            if re.match(r'DO([A-Z_]\w*=|WHILE\()', body[loop_end]):
+                depth += 1
+            elif body[loop_end] == 'ENDDO':
+                depth -= 1
+                if depth == 0:
+                    break
+        self.assertEqual(depth, 0)
+        divisions = [i for i, statement in enumerate(body)
+                     if statement.startswith('BORNS(') and '/DENOM' in statement]
+        self.assertEqual([body[i] for i in divisions],
+                         ['BORNS(:,:)=BORNS(:,:)/DENOM'])
+        self.assertGreater(divisions[0], loop_end)
+        self.assertLess(divisions[0],
+                        body.index('ANS(1,I)=BORNS(1,I)+BORNS(2,I)'))
