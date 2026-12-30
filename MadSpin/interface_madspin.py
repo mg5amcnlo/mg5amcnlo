@@ -102,6 +102,12 @@ def decay_density_tensor(slot_identity, helicities, slot_densities):
     return density_dec
 
 
+class InfeasibleDecayReshuffle(madspin.MadSpinError):
+    """Raised when a drawn set of decay masses cannot be reshuffled into a
+    kinematically consistent set of momenta.
+    """
+    pass
+
 
 class MadSpinDegenerateWeight(madspin.MadSpinError):
     """The accept/reject cannot ever accept: every trial weight is structurally
@@ -5150,12 +5156,29 @@ class MadSpinInterface(extended_cmd.Cmd):
                 offshell_density = density_method and not density_pole_approximation
                 prod_trial = lhe_parser.Event(str(production)) if offshell_density else production
 
-                if prod_density_cached is None or not density_pole_approximation:
-                    full_evt, wgt, prod_density_cached = self.get_onshell_evt_and_wgt(
-                        prod_trial, decays, decay_dict, build_event=build_event)
-                else:
-                    full_evt, wgt, _ = self.get_onshell_evt_and_wgt(
-                        prod_trial, decays, decay_dict, prod_density_cached, build_event=build_event)
+                # Cache the production density to save time.
+                try:
+                    if prod_density_cached is None or not density_pole_approximation:
+                        full_evt, wgt, prod_density_cached = self.get_onshell_evt_and_wgt(
+                            prod_trial, decays, decay_dict, build_event=build_event)
+                    else:
+                        full_evt, wgt, _ = self.get_onshell_evt_and_wgt(
+                            prod_trial, decays, decay_dict, prod_density_cached, build_event=build_event)
+                except InfeasibleDecayReshuffle: # decay configuration kinematically impossible for this prod event
+                    # Unweighted events: reject trial and redraw decay event
+                    # event weight is kept track of by nb_try which is already incremented.
+                    if not no_joint_test:
+                        continue
+                    # Pure interference / weighted events
+                    # Spyros: I guess we should break ?
+                    # also do something with dead_trials? 
+                    # for the moment I throw an exception until it is implemented properly
+                    else:
+                        raise madspin.MadSpinError(
+                            "Decay configuration kinematically impossible."
+                            "Solution not yet implemented for weighted events."
+                        )
+
                 jac = 1
                 if (density_needs_reshuffle and not offshell_density
                         and self.options['density_keep_jacobian']):
@@ -5266,6 +5289,23 @@ class MadSpinInterface(extended_cmd.Cmd):
                         full_evt = lhe_parser.Event(str(production))
                         full_evt = full_evt.add_decays(decays)
                         jac = full_evt.reshuffle_production()
+                        if jac <= 0:
+                            # The production or the decays cannot be reshuffled
+                            # onto the drawn masses: full_evt is only half
+                            # updated and must not be written as it is.
+                            if not no_joint_test:
+                                # redraw, as for any rejected trial
+                                carry = 1.0
+                                continue
+                            # one draw per production event: a dead trial,
+                            # exactly as a jacobian <= 0 with
+                            # density_keep_jacobian = True
+                            nb_pi_dead += 1
+                            carry = 1.0
+                            if pi_unweighted:
+                                pi_rejected = True
+                                break
+                            pi_factor = 0.0
                     elif full_evt is None:
                         # No-reshuffle density mode still needs a concrete event to write out.
                         if density_method and density_pole_approximation:
@@ -7339,13 +7379,26 @@ class MadSpinInterface(extended_cmd.Cmd):
                 # reshuffle jacobian (now folded into wgt) is taken from the onshell
                 # reference each draw.
                 prod_draw = lhe_parser.Event(str(base_event)) if offshell_density else base_event
-                if density_matrix_prod is None:
-                    _, wgt, density_matrix_prod = self.get_onshell_evt_and_wgt(
-                        prod_draw, decays, decay_dict, build_event=False)
-                else:
-                    wgt = self.get_onshell_evt_and_wgt(
-                        prod_draw, decays, decay_dict, density_matrix_prod,
-                        build_event=False)[1]
+                try:
+                    if density_matrix_prod is None:
+                        _, wgt, density_matrix_prod = self.get_onshell_evt_and_wgt(
+                            prod_draw, decays, decay_dict, build_event=False)
+                    else:
+                        wgt = self.get_onshell_evt_and_wgt(
+                            prod_draw, decays, decay_dict, density_matrix_prod,
+                            build_event=False)[1]
+                except InfeasibleDecayReshuffle:
+                    # For pure interference or weighted output count failed reshuffles as
+                    # zero-weight draws, so they enter the c and <|W|> averages correctly.
+                    if probe_c:
+                        pi_c_n += 1
+                        pi_absw_n += 1
+                        ev_absw_n += 1
+                        self._pi_unrestricted_wgt = None
+                        self._pi_unrestricted_me = None
+                    # For unweighted output, a failed reshuffled carries 0 weight and is rejected
+                    # so it contributes to the max-weight scan as a zero-weight draw.
+                    continue
                 jac = 1
                 if (density_needs_reshuffle and not offshell_density
                         and self.options['density_keep_jacobian']):
@@ -11164,8 +11217,13 @@ class MadSpinInterface(extended_cmd.Cmd):
                 for key in decays:
                     for dec in decays[key]:
                         jac *= dec.reshuffle_decayevt()
-                if jac == 0:
-                    raise Exception
+                        if jac == 0:
+                            # Zero Jacobian means the reshuffling failed to find a kinematically
+                            # consistent set of momenta for the drawn masses.
+                            # Raise dedicated exception to signal this, so that new masses are
+                            # drawn and the production is reshuffled again (not just the decays,
+                            # which would be inconsistent).
+                            raise InfeasibleDecayReshuffle()
                 # hand the reshuffling jacobian back to the caller (folded into
                 # the accept/reject weight) instead of discarding it.
                 jac_reshuffle = jac
