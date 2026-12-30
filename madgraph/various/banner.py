@@ -1824,11 +1824,32 @@ class RivetCard(ConfigFile):
       Give weight names in case the jet merging is used to use for Rivet runs
         '''
 
-        if self['weight_name'] == "default":
-            if runcard['ickkw'] == 0:
-                self['weight_name'] = "None"
-            else:
-                self['weight_name'] = "Weight_MERGING={0}".str(round(py8card['JetMatching:qCut'],3))
+        if self['weight_name'] != "default":
+            return
+
+        # Same run-type classification and automatic merging scale as
+        # do_pythia8/setup_Pythia8RunAndCard in madevent_interface.py
+        # (ktdurham/ptlund/xqcut are LO-only: absent from RunCardNLO)
+        ickkw = int(runcard['ickkw'])
+        ktdurham = runcard['ktdurham'] if 'ktdurham' in runcard else 0.0
+        ptlund = runcard['ptlund'] if 'ptlund' in runcard else 0.0
+        if ickkw == 1:
+            # MLM
+            scale = py8card['JetMatching:qCut']
+            if scale == -1.0:
+                scale = 1.5*runcard['xqcut']
+        elif ickkw == 2 or ktdurham > 0.0 or ptlund > 0.0:
+            # CKKW-L
+            scale = py8card['Merging:TMS']
+            if scale == -1.0:
+                scale = ptlund if ptlund > 0.0 else ktdurham
+        else:
+            self['weight_name'] = "None"
+            return
+
+        # MG5aMC_PY8_interface names the HepMC weights with
+        # 'fixed << setprecision(3)' (e.g. Weight_MERGING=30.000)
+        self['weight_name'] = "Weight_MERGING=%.3f" % scale
 
     def setRelevantParamCard(self, f_params, f_relparams):
 
@@ -2144,6 +2165,8 @@ class PY8Card(ConfigFile):
         self.visible_params_to_always_write = set()
         # List of parameters that should never be written out given the current context.
         self.params_to_never_write = set()
+        # Plugins that MG5aMC adds to the 'Init:plugins' of the card (see add_plugin).
+        self.init_plugins = []
         
         # Parameters which have been set by the system (i.e. MG5 itself during
         # the regular course of the shower interface)
@@ -2207,6 +2230,34 @@ class PY8Card(ConfigFile):
         "write" function will be invoked."""
         self.params_to_never_write.add(name.lower())
     
+    def card_plugins(self):
+        """The entries of 'Init:plugins' set in this card, by its 'Init:plugins ='
+        and then its 'Init:plugins +=' line."""
+
+        entries = []
+        for name in ('Init:plugins', 'Init:plugins +'):
+            if name in self:
+                value = str(self[name]).strip()
+                if value.startswith('{') and value.endswith('}'):
+                    value = value[1:-1]
+                entries += [entry.strip() for entry in value.split(',') if entry.strip()]
+        return entries
+
+    def add_plugin(self, plugin):
+        """Make Pythia8 also load the UserHooks plugin '<library>::<class>',
+        after the plugins of this card and with the key 'add', so that it does
+        not replace the UserHooks these set. All of them are written in a single
+        'Init:plugins = {...}' line: main164 reads the card twice before init(),
+        so that a '+=' line would load an 'add' plugin twice.
+        Nothing is done if the card already lists the class."""
+
+        name = plugin.split('::')[1]
+        if any(entry.split('::')[1:2] == [name] for entry in self.card_plugins()):
+            return
+        self.vetoParamWriteOut('Init:plugins')
+        self.vetoParamWriteOut('Init:plugins +')
+        self.init_plugins.append('%s::add' % plugin)
+
     def systemSet(self, name, value, **opts):
         """Set an attribute of this card, independently of a specific user
         request and only if not already user_set."""
@@ -2533,6 +2584,11 @@ class PY8Card(ConfigFile):
             elif param.lower() not in self.hidden_param:
                 logger.debug('Adding parameter %s (missing in the template) to current '+\
                                     'pythia8 card (with value %s)',param, value)
+
+        # The plugins of the card, followed by those MG5aMC adds
+        if self.init_plugins and not read_subrun:
+            output.write('!\n! Pythia8 plugins, including those added by MG5aMC.\n!\n')
+            output.write('Init:plugins={%s}\n' % ','.join(self.card_plugins() + self.init_plugins))
 
         if len(hidden_output_param)>0 and not template is None:
             output.write(
@@ -3760,6 +3816,10 @@ class RunCard(ConfigFile):
         for incname in self.includepath:
             self.write_one_include_file(output_dir, incname, output_file)
  
+        # directory of the include files, for the fct_mod functions
+        # (keep their signature: plugins can overwrite them)
+        self.include_output_dir = output_dir
+        self.simd_reset_done = False
         for name,value in value_in_old_include.items():
             if value != self[name]:
                 self.fct_mod[name][0](value, self[name], name, *self.fct_mod[name][1],**self.fct_mod[name][2])
@@ -4283,6 +4343,12 @@ class PDLabelBlock(RunBlock):
     def post_set(card, value, change_userdefine, raiseerror, name="unknown", **opt):
         """call when change to pdlabel1 or pdlabel2 --do not know which one """
 
+        # only a user-defined pdlabel1/2 supersedes pdlabel. Internal
+        # assignments (e.g. get_default filling a hidden pdlabel1/2 while
+        # writing run_card.inc) must not drop pdlabel from user_set, otherwise
+        # the next write takes pdlabel from run_card_default.dat (issue 481)
+        if name not in card.user_set:
+            return
         if 'pdlabel' in card.user_set:
             card.user_set.remove('pdlabel')
 
@@ -4912,6 +4978,30 @@ class RunCardLO(RunCard):
             self.set('tmin_for_channel',  -self['tmin_for_channel'])
 
             
+    def reset_simd(self, old_value, new_value, name, *args, **opts):
+        """vector_size/nb_warp changed: VECSIZE_MEMMAX (vector.inc) sets the
+        size of arrays/common blocks shared by the code of Source and of
+        SubProcesses, while the makefiles do not track that dependency.
+        Keeping old object files gives a code mixing both sizes (wrong or zero
+        cross-section) -> clean the compiled code of Source and of all P*."""
+
+        if getattr(self, 'simd_reset_done', False):
+            return
+        source_dir = getattr(self, 'include_output_dir', None)
+        if not source_dir or not os.path.exists(pjoin(source_dir, 'makefile')):
+            return
+        if 'MAKELEVEL' in os.environ:
+            # called by make (run_card.inc rule): cleaning would remove the
+            # object files of the running make
+            logger.warning('%s changed from %s to %s: run "make clean" in %s '
+                           'before compiling again', name, old_value, new_value,
+                           source_dir)
+            return
+        logger.info('%s changed from %s to %s: removing the compiled code',
+                    name, old_value, new_value)
+        misc.compile(['clean'], cwd=source_dir)
+        self.simd_reset_done = True
+
     def update_system_parameter_for_include(self):
         """system parameter need to be setupe"""
         

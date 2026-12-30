@@ -57,6 +57,7 @@ import subprocess
 # Check if optimize mode is (and should be) activated
 if __debug__ and not options.debug and \
     (not os.path.exists(os.path.join(root_path, 'bin','create_release.py')) or options.web):
+        # keep the exit code of the re-executed run
         sys.exit(subprocess.call([sys.executable] + ['-O'] + sys.argv))
 
 import logging

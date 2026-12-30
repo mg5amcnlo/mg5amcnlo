@@ -94,6 +94,7 @@ if '__main__' == __name__:
 
     set_configuration()
     argument = sys.argv
+    failed = False
     try:
         if '-h' in argument or '--help' in argument:
             launch = run.aMCatNLOCmd(me_dir=root_path)
@@ -105,6 +106,8 @@ if '__main__' == __name__:
         launch = run.aMCatNLOCmd(me_dir=root_path)
         launch.run_cmd('launch %s' % ' '.join(argument[1:]))
         launch.run_cmd('quit')
+        # a failed command gives a non-zero exit code (unless crash_on_error = never)
+        failed = getattr(launch, 'last_error', None) is not None and getattr(launch, 'options', {}).get('crash_on_error') != 'never'
     except KeyboardInterrupt:
         try:
             launch.run_cmd('quit')
@@ -113,6 +116,8 @@ if '__main__' == __name__:
                           
     if os.path.exists(pjoin(root_path, 'RunWeb')):  
         os.remove(pjoin(root_path, 'RunWeb'))      
+    if failed:
+        sys.exit(1)
             
     # reconfigure path for the web 
     #if len(argument) == 5:
