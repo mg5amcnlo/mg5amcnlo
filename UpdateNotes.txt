@@ -59,7 +59,8 @@ ANNOUNCEMENT:
         The model of the events is now reloaded. Workaround for older versions: 'change model <model>'.
     SJ: MadSpin2 bug fixes
         - Fix a crash at the first matrix element with numpy < 1.24
-        - Reused ms_dir is no longer refused because of alpha_s(MZ)
+        - Reused ms_dir is no longer refused because of alpha_s(MZ), if the run has the PDF the
+          directory was built with. Another PDF with another alpha_s(MZ) is still refused.
         - Fix the decay-pool refills of the serial path when a gridpack job decays more
         - Cleanup of ms_py3shim_* directories in the temporary path
 

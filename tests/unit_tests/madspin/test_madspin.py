@@ -11331,6 +11331,9 @@ class TestReusedMsDirParameters(unittest.TestCase):
             _reused_directory = interface._reused_directory
             _holds_cached_material = interface._holds_cached_material
             _check_reused_param_card = interface._check_reused_param_card
+            PDF_STAMP = interface.PDF_STAMP
+            _alphas_pdf_of_run = interface._alphas_pdf_of_run
+            _alphas_pdf_of_stamp = interface._alphas_pdf_of_stamp
         stub = Stub()
         stub.options = {'ms_dir': ms_dir, 'use_old_dir': use_old_dir,
                         'curr_dir': curr_dir}
@@ -11384,6 +11387,51 @@ class TestReusedMsDirParameters(unittest.TestCase):
         stub = self._stub(ms_dir=self.tmpdir,
                           card=self.CARD.replace('1 0.000000e+00 # ctg',
                                                  '1 -1.000000e+00 # ctg'))
+        self.assertRaises(interface_madspin.MadSpinStaleParameters,
+                          stub._check_reused_param_card)
+
+    def _stub_pdf(self, alphas, **run_card):
+        """A run with this alpha_s(MZ) and these entries of the run_card."""
+        card = 'BLOCK SMINPUTS\n   3 %e # aS\n' % alphas + self.CARD
+        stub = self._stub(ms_dir=self.tmpdir, card=card)
+        settings = {'lpp1': 1, 'lpp2': 1, 'pdlabel': 'nn23lo1', 'lhaid': 230000}
+        settings.update(run_card)
+        stub.banner['mgruncard'] = ''.join('  %s = %s\n' % (value, name)
+                                           for name, value in settings.items())
+        return stub
+
+    def test_alpha_s_updated_from_the_same_pdf_is_allowed(self):
+        """update_dependent writes the alpha_s of the PDF in the param_card."""
+        self._stub_pdf(0.1184)._check_reused_param_card()
+        self._stub_pdf(0.130)._check_reused_param_card()
+        lhapdf = {'pdlabel': 'lhapdf', 'lhaid': 247000}
+        shutil.rmtree(self.tmpdir)
+        self._stub_pdf(0.1184, **lhapdf)._check_reused_param_card()
+        self._stub_pdf(0.119, **lhapdf)._check_reused_param_card()
+
+    def test_alpha_s_of_another_pdf_stops_the_run(self):
+        """The cached decays and maximum weights have the alpha_s of the first
+        PDF (h > g g: 20% on the cross-section)."""
+        for first, second in [
+                ({'pdlabel': 'nn23lo1'}, {'pdlabel': 'cteq6_l'}),
+                ({'pdlabel': 'lhapdf', 'lhaid': 247000},
+                 {'pdlabel': 'lhapdf', 'lhaid': 331900}),
+                ({'lpp1': 0, 'lpp2': 0}, {'pdlabel': 'nn23lo1'})]:
+            shutil.rmtree(self.tmpdir)
+            self._stub_pdf(0.130, **first)._check_reused_param_card()
+            self.assertRaises(
+                interface_madspin.MadSpinStaleParameters,
+                self._stub_pdf(0.118, **second)._check_reused_param_card)
+
+    def test_another_pdf_with_the_same_alpha_s_is_allowed(self):
+        self._stub_pdf(0.118, pdlabel='cteq6_l')._check_reused_param_card()
+        self._stub_pdf(0.118, pdlabel='ct14q00')._check_reused_param_card()
+
+    def test_the_same_pdf_does_not_hide_a_changed_mass(self):
+        self._stub_pdf(0.1184)._check_reused_param_card()
+        stub = self._stub_pdf(0.130)
+        stub.banner['slha'] = stub.banner['slha'].replace('1.727600e+02',
+                                                          '1.500000e+02')
         self.assertRaises(interface_madspin.MadSpinStaleParameters,
                           stub._check_reused_param_card)
 

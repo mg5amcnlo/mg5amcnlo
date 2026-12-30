@@ -102,20 +102,27 @@ def decay_density_tensor(slot_identity, helicities, slot_densities):
     return density_dec
 
 
-def alphas_from_pdf(run_card):
-    """True when update_dependent takes alpha_s(MZ) from the PDF set: a
-    hadron beam, and LHAPDF or one of its built-in sets."""
+def alphas_pdf(run_card):
+    """The PDF from which update_dependent takes alpha_s(MZ), as a string
+    ('nn23lo1', 'lhapdf 247000'), or None if alpha_s stays the one of the
+    param_card. This is the case without a hadron beam, or for a PDF which is
+    not LHAPDF nor one of its built-in sets."""
     builtin = ('cteq6_m', 'cteq6_d', 'cteq6_l', 'cteq6l1', 'nn23lo', 'nn23lo1',
                'nn23nlo', 'ct14q00', 'ct14q07', 'ct14q14', 'ct14q21')
     try:
         if run_card['lpp1'] == 0 and run_card['lpp2'] == 0:
-            return False
+            return None
         pdlabel = run_card['pdlabel']
         if pdlabel == 'mixed':
             pdlabel = run_card['pdlabel1']
-    except (KeyError, TypeError):
-        return False
-    return pdlabel == 'lhapdf' or pdlabel in builtin
+        if pdlabel == 'lhapdf':
+            lhaid = run_card['lhaid']
+            if isinstance(lhaid, (list, tuple)):
+                lhaid = lhaid[0]
+            return 'lhapdf %s' % lhaid
+    except (KeyError, TypeError, IndexError):
+        return None
+    return pdlabel if pdlabel in builtin else None
 
 
 class InfeasibleDecayReshuffle(madspin.MadSpinError):
@@ -2677,6 +2684,29 @@ class MadSpinInterface(extended_cmd.Cmd):
     # says whether the cache may be reused at all -- see
     # _check_reused_param_card.
     PARAM_CARD_STAMP = 'ms_param_card.dat'
+    # First line of that copy: the PDF that sets alpha_s(MZ), if any.
+    PDF_STAMP = '# alpha_s(MZ) from the PDF: '
+
+    def _alphas_pdf_of_run(self):
+        """The PDF that sets alpha_s(MZ) in this run, None if there is none."""
+        if 'mgruncard' not in self.banner:
+            return None
+        try:
+            if not hasattr(self.banner, 'run_card'):
+                self.banner.charge_card('run_card')
+            return alphas_pdf(self.banner.run_card)
+        except Exception as error:
+            logger.debug('could not read the run_card of the banner (%s); '
+                         'alpha_s is compared', error)
+            return None
+
+    def _alphas_pdf_of_stamp(self, stamp):
+        """The PDF recorded in ``stamp``, None if there is none."""
+        with open(stamp) as fsock:
+            line = fsock.readline()
+        if line.startswith(self.PDF_STAMP):
+            return line[len(self.PDF_STAMP):].strip()
+        return None
 
     def _reused_directory(self):
         """The directory whose already-built content this run would reuse, or
@@ -2775,22 +2805,26 @@ class MadSpinInterface(extended_cmd.Cmd):
                 logger.debug('%s carries no parameters; not checking the '
                              'reused ones', stamp)
                 return
-            # alpha_s(MZ) (SMINPUTS 3) is not compared when the run takes it
-            # from its PDF set: update_dependent writes it into the param_card
-            # after the first run.
-            if 'mgruncard' in self.banner:
+            # alpha_s(MZ) (SMINPUTS 3) can move without any change by the user:
+            # update_dependent writes the value of the PDF into the param_card.
+            # This is accepted only for the PDF the directory was built with:
+            # another PDF is another alpha_s for everything cached here.
+            pdf = self._alphas_pdf_of_run()
+            if pdf and pdf == self._alphas_pdf_of_stamp(stamp):
                 try:
-                    from_pdf = alphas_from_pdf(self.banner.run_card)
-                except Exception as error:
-                    from_pdf = False
-                    logger.debug('could not read the run_card of the banner '
-                                 '(%s); alpha_s is compared', error)
-                if from_pdf:
-                    try:
-                        previous['sminputs'].get((3,)).value = \
-                            current['sminputs'].get((3,)).value
-                    except (KeyError, AttributeError):
-                        pass
+                    old = previous['sminputs'].get((3,))
+                    new_value = current['sminputs'].get((3,)).value
+                except (KeyError, AttributeError):
+                    pass
+                else:
+                    if old.value != new_value:
+                        logger.warning(
+                            "%s was built with alpha_s(MZ) = %s, and this run "
+                            "uses %s, from the same PDF (%s). The directory is "
+                            "reused. If the decays depend on alpha_s, use a "
+                            "fresh directory instead.",
+                            directory, old.value, new_value, pdf)
+                        old.value = new_value
             # Only blocks both cards have: a block that exists on one side only
             # is a change of *model*, which the proc_card of the banner and
             # 'import model' already police, and flagging it here would stop
@@ -2854,6 +2888,12 @@ class MadSpinInterface(extended_cmd.Cmd):
             if not os.path.isdir(directory):
                 os.makedirs(directory)
             current.write(stamp)
+            pdf = self._alphas_pdf_of_run()
+            if pdf:
+                with open(stamp) as fsock:
+                    text = fsock.read()
+                with open(stamp, 'w') as fsock:
+                    fsock.write('%s%s\n%s' % (self.PDF_STAMP, pdf, text))
         except (IOError, OSError) as error:
             logger.debug('could not record the parameters of %s: %s',
                          directory, error)
