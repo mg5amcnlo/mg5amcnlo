@@ -24,6 +24,7 @@ import shutil
 pjoin = os.path.join
 
 from subprocess import Popen, PIPE, STDOUT
+from unittest import mock
 
 root_path = os.path.split(os.path.dirname(os.path.realpath( __file__ )))[0]
 sys.path.insert(0, os.path.join(root_path,'..','..'))
@@ -36,6 +37,7 @@ import copy
 import array
 import collections
 import inspect
+import itertools
 import math
 import random
 
@@ -3354,6 +3356,45 @@ class TestUnweightRangeWeightPaths(unittest.TestCase):
                                 nb_events=4)
         self.assertEqual([round(w, 9) for w in wgts], [2.0, 0.0, 2.0, 0.0])
         self.assertEqual(stats['nb_pi_dead'], 2)
+
+    def _run_failing_reshuffle(self, stub, ctx, jacobians, nb_events=4):
+        """density_keep_jacobian = False, with the given jacobians (cycled) for
+        the reshuffle made after the acceptance. A failed one leaves the event
+        half updated, which the marker weight shows if it is written."""
+        jacs = itertools.cycle(jacobians)
+
+        def reshuffle(event, _allow_retry=True):
+            jac = next(jacs)
+            if jac <= 0:
+                event.wgt = 1e6
+            return jac
+        with mock.patch.object(lhe_parser.Event, 'reshuffle_production',
+                               reshuffle):
+            return self._run(stub, dict(ctx, density_needs_reshuffle=True),
+                             nb_events=nb_events)
+
+    def test_a_reshuffle_failing_after_the_acceptance_is_redrawn(self):
+        random.seed(7)
+        stub = self._Stub([1.0])
+        wgts, stats = self._run_failing_reshuffle(stub, self._ctx(),
+                                                  [1.0, 0, -1])
+        self.assertEqual([round(w, 9) for w in wgts], [2.0] * 4)
+        self.assertGreater(stats['nb_try'], 4)
+
+    def test_a_reshuffle_failing_after_the_only_draw_has_no_weight(self):
+        """No redraw in these modes: weight 0, or nothing written."""
+        random.seed(7)
+        stub = self._Stub([0.5])
+        wgts, stats = self._run_failing_reshuffle(
+            stub, self._ctx(weighted_decay=True), [1.0, 0])
+        self.assertEqual([round(w, 9) for w in wgts], [2.0, 0.0, 2.0, 0.0])
+        self.assertEqual(stats['nb_pi_dead'], 2)
+        stub = self._Stub([1.0, -1.0], pure_interference='w+ = 0 T')
+        wgts, stats = self._run_failing_reshuffle(
+            stub, self._ctx(pure_interference_unweighted=True), [1.0, 1.0, 0])
+        self.assertEqual(len(wgts), 3)
+        self.assertEqual(stats['nb_pi_reject'], 1)
+        self.assertEqual(set(abs(round(w, 9)) for w in wgts), {1.0})
 
     def test_the_unweighted_interference_path_does_not_test_twice(self):
         """THE regression. Every trial here has |W| = maxwgt, so the |W| test

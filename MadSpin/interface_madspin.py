@@ -5162,6 +5162,23 @@ class MadSpinInterface(extended_cmd.Cmd):
                         full_evt = lhe_parser.Event(str(production))
                         full_evt = full_evt.add_decays(decays)
                         jac = full_evt.reshuffle_production()
+                        if jac <= 0:
+                            # The production or the decays cannot be reshuffled
+                            # onto the drawn masses: full_evt is only half
+                            # updated and must not be written as it is.
+                            if not no_joint_test:
+                                # redraw, as for any rejected trial
+                                carry = 1.0
+                                continue
+                            # one draw per production event: a dead trial,
+                            # exactly as a jacobian <= 0 with
+                            # density_keep_jacobian = True
+                            nb_pi_dead += 1
+                            carry = 1.0
+                            if pi_unweighted:
+                                pi_rejected = True
+                                break
+                            pi_factor = 0.0
                     elif full_evt is None:
                         # No-reshuffle density mode still needs a concrete event to write out.
                         if density_method and density_pole_approximation:
