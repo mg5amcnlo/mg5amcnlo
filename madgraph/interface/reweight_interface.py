@@ -1932,18 +1932,22 @@ class ReweightInterface(extended_cmd.Cmd):
                 nb_core = self.mother.options['nb_core'] if self.mother.options['run_mode'] !=0 else 1
             else:
                 nb_core = 1
+            # rw_me and rw_me_<N> are loaded in the same process: their shared
+            # library (liball<PROCNAME>_<MENUM>me) needs a distinct name, otherwise
+            # the loader gives the first library to the second f2py module.
+            procname = 'PROCNAME=_%s' % onedir
             os.environ['MENUM'] = '2'
             try:
-                misc.compile(['all_matrix2py.so'], cwd=pdir, nb_core=nb_core)
+                misc.compile([procname, 'all_matrix2py.so'], cwd=pdir, nb_core=nb_core)
             except Exception as e:
-                misc.compile(['all_matrix2py.so'], cwd=pdir, nb_core=1)
+                misc.compile([procname, 'all_matrix2py.so'], cwd=pdir, nb_core=1)
                 
             if not (self.second_model or self.second_process or self.dedicated_path):
                 os.environ['MENUM'] = '3'
                 try:
-                    misc.compile(['all_matrix3py.so'], cwd=pdir, nb_core=nb_core)
+                    misc.compile([procname, 'all_matrix3py.so'], cwd=pdir, nb_core=nb_core)
                 except Exception as e:
-                    misc.compile(['all_matrix3py.so'], cwd=pdir, nb_core=1)
+                    misc.compile([procname, 'all_matrix3py.so'], cwd=pdir, nb_core=1)
 
     def load_module(self, metag=1):
         """load the various module and load the associate information"""
