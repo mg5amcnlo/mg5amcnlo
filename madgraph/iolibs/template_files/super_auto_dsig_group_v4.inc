@@ -1315,8 +1315,6 @@ c
 c   argument OUT
 c
        integer icol
-	   integer igraph(VECSIZE_MEMMAX)
-	   common/vec_igraph/igraph       
 c
 c    local
 c

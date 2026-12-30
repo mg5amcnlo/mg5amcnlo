@@ -1449,8 +1449,6 @@ C
 C     argument OUT
 C     
       INTEGER ICOL
-      INTEGER IGRAPH(VECSIZE_MEMMAX)
-      COMMON/VEC_IGRAPH/IGRAPH
 C     
 C     local
 C     

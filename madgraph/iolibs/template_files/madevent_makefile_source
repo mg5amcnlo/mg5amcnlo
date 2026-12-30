@@ -73,7 +73,7 @@ $(BINDIR)gensudgrid: $(GENSUDGRID) $(LIBDIR)libpdf.$(libext) $(LIBDIR)libgammaUP
 dsample.o: DiscreteSampler.o dsample.f genps.inc StringCast.o vector.inc
 pawgraph.o: vector.inc
 DiscreteSampler.o: StringCast.o
-invarients.o: invarients.f genps.inc
+invarients.o: invarients.f genps.inc to_forest.inc
 gen_ximprove.o: gen_ximprove.f run_config.inc run_card.inc 
 #combine_events.o: combine_events.f run_config.inc run_card.inc
 combine_runs.o: combine_runs.f run_config.inc run_card.inc

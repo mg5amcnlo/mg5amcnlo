@@ -593,8 +593,7 @@ c     q2bck holds the central q2fact scales
       real*8 xptj,xptb,xpta,xptl,xmtc
       real*8 xetamin,xqcut,deltaeta
       common /to_specxpt/xptj,xptb,xpta,xptl,xmtc,xetamin,xqcut,deltaeta
-      double precision stot,m1,m2
-      common/to_stot/stot,m1,m2
+      include 'to_stot.inc'
       logical init_mode
       common/to_determine_zero_hel/init_mode
 
@@ -1423,10 +1422,7 @@ C   local variables
       integer mapconfig(0:lmaxconfigs), this_config
       integer iforest(2,-max_branch:-1,lmaxconfigs)
       integer tstrategy(lmaxconfigs)
-      integer sprop(maxsproc,-max_branch:-1,lmaxconfigs)
-      integer tprid(-max_branch:-1,lmaxconfigs)
-      integer fake_id
-      common/to_sprop/sprop,tprid,fake_id
+      include 'to_sprop.inc'
 c      include 'configs.inc'
       real*8 xptj,xptb,xpta,xptl,xmtc
       real*8 xetamin,xqcut,deltaeta
