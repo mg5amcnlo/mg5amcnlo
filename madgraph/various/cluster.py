@@ -883,6 +883,18 @@ class MultiCore(Cluster):
                         self.nb_done += 1
                         self.done.task_done()
     
+                if self.stoprequest.isSet():
+                    # A job failed: the workers stop, so nobody will run the
+                    # jobs still in the queue. Drop them instead of waiting
+                    # for them, the failure is reported after this loop.
+                    while True:
+                        try:
+                            self.queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        self.queue.task_done()
+                        self.submitted.get_nowait()
+
                 # Get from the various queue the Idle/Done/Running information 
                 # Those variable should be thread safe but approximate.
                 Idle = self.queue.qsize()
