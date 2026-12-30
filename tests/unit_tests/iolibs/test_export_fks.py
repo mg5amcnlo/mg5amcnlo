@@ -415,7 +415,6 @@ class TestFKSOutput(unittest.TestCase):
 
 
 
-@unittest.skipIf(misc.which('gfortran') is None, 'gfortran not available')
 class TestExternalOLP(unittest.TestCase):
     """The interface to an external one-loop provider (set OLP GoSam)"""
 
@@ -489,6 +488,8 @@ class TestExternalOLP(unittest.TestCase):
 """
 
     def setUp(self):
+        if misc.which('gfortran') is None:
+            self.skipTest('gfortran not available')
         self.path = tempfile.mkdtemp('', 'TMPOLPTest', None)
 
     def tearDown(self):
