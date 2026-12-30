@@ -369,3 +369,187 @@ AlphaS_Type: ipol
         self.assertFalse(os.path.exists(local_set))
         self.assertIn('AlphaS_FlavorScheme: variable', open(global_info).read())
         self.assertIn('AlphaS_NumFlavors: 5', open(global_info).read())
+
+
+class TestLhapdfDataPath(unittest.TestCase):
+    """check that the PDF sets of the LHAPDF installation and those of all the
+    directories in LHAPDF_DATA_PATH are known and can be copied"""
+
+    def setUp(self):
+        import madgraph.interface.common_run_interface as common_run
+        self.common_run = common_run
+        self.tmpdir = tempfile.mkdtemp(prefix='mg5_lhapdf_test')
+        self.me_dir = pjoin(self.tmpdir, 'PROC')
+        self.libdir = pjoin(self.me_dir, 'lib')
+        os.makedirs(self.libdir)
+        self.installed = self.make_datadir('installed', {1: 'INSTALLED'})
+        open(pjoin(self.tmpdir, 'libLHAPDF.a'), 'w').close()
+        self.saved_datapath = os.environ.pop('LHAPDF_DATA_PATH', None)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        os.environ.pop('LHAPDF_DATA_PATH', None)
+        if self.saved_datapath is not None:
+            os.environ['LHAPDF_DATA_PATH'] = self.saved_datapath
+
+    def make_datadir(self, name, sets):
+        """a directory with the PDF sets = {lhaid: name} and their index"""
+        datadir = pjoin(self.tmpdir, name)
+        os.makedirs(datadir)
+        with open(pjoin(datadir, 'pdfsets.index'), 'w') as fsock:
+            fsock.writelines('%i %s 1\n' % item for item in sets.items())
+        for pdfset in sets.values():
+            os.makedirs(pjoin(datadir, pdfset))
+            with open(pjoin(datadir, pdfset, '%s.info' % pdfset), 'w') as fsock:
+                fsock.write('SetDesc: in %s\n' % name)
+        return datadir
+
+    def get_cmd(self, datapath=(), version='6.5.5'):
+        """a run interface after link_lhapdf, with a fake lhapdf installation"""
+        lhapdf_config = pjoin(self.tmpdir, 'lhapdf-config')
+        with open(lhapdf_config, 'w') as fsock:
+            fsock.write('#!/bin/sh\ncase $1 in\n--version) echo %s;;\n'
+                        '--libdir) echo %s;;\n--datadir|--pdfsets-path) echo %s;;\nesac\n'
+                        % (version, self.tmpdir, self.installed))
+        os.chmod(lhapdf_config, 0o755)
+        if datapath:
+            os.environ['LHAPDF_DATA_PATH'] = ':'.join(datapath)
+        run_cmd = self.common_run.CommonRunCmd
+        class FakeRunCmd(object):
+            get_lhapdf_version_static = staticmethod(run_cmd.get_lhapdf_version_static)
+            get_lhapdf_version = run_cmd.get_lhapdf_version
+            get_lhapdf_pdfsets_list_static = staticmethod(run_cmd.get_lhapdf_pdfsets_list_static)
+            get_lhapdf_pdfsets_list = run_cmd.get_lhapdf_pdfsets_list
+            get_lhapdf_pdfsetsdir_static = staticmethod(run_cmd.get_lhapdf_pdfsetsdir_static)
+            get_lhapdf_pdfsetsdir = run_cmd.get_lhapdf_pdfsetsdir
+            patch_lhapdf_info_file = staticmethod(run_cmd.patch_lhapdf_info_file)
+            link_lhapdf = run_cmd.link_lhapdf
+            copy_lhapdf_set = run_cmd.copy_lhapdf_set
+            def install_lhapdf_pdfset(self, pdfsets_dir, filename):
+                raise AssertionError('download of %s' % filename)
+        cmd = FakeRunCmd()
+        cmd.me_dir = self.me_dir
+        cmd.options = {'lhapdf': lhapdf_config, 'cluster_local_path': None, 'run_mode': 2}
+        cmd.make_opts_var = {}
+        cmd.link_lhapdf(self.libdir)
+        return cmd
+
+    def assertSets(self, cmd, sets):
+        self.assertEqual(dict((lhaid, info['filename'])
+                              for lhaid, info in cmd.lhapdf_pdfsets.items()), sets)
+
+    def test_without_data_path(self):
+        """only the installed sets, also if the current directory has an index"""
+        curdir = os.getcwd()
+        os.chdir(self.make_datadir('current', {5: 'CURRENT'}))
+        try:
+            self.assertSets(self.get_cmd(), {1: 'INSTALLED'})
+        finally:
+            os.chdir(curdir)
+
+    def test_data_path(self):
+        """the sets of LHAPDF_DATA_PATH are added to the installed ones"""
+        extra = self.make_datadir('extra', {2: 'EXTRA'})
+        self.assertSets(self.get_cmd([extra]), {1: 'INSTALLED', 2: 'EXTRA'})
+
+    def test_data_path_list(self):
+        """directories without index are skipped, the first one has priority"""
+        empty = pjoin(self.tmpdir, 'empty')
+        os.makedirs(empty)
+        first = self.make_datadir('first', {2: 'FIRST'})
+        second = self.make_datadir('second', {2: 'SECOND', 3: 'OTHER'})
+        self.assertSets(self.get_cmd([empty, '', first, second]),
+                        {1: 'INSTALLED', 2: 'FIRST', 3: 'OTHER'})
+
+    def test_set_in_second_directory(self):
+        """a set of the second directory is listed when only the directory of
+        get_lhapdf_pdfsetsdir is given, and it is copied without a download"""
+        first = self.make_datadir('first', {2: 'FIRST'})
+        second = self.make_datadir('second', {3: 'OTHER'})
+        cmd = self.get_cmd([first, second])
+        pdfsets_dir = cmd.get_lhapdf_pdfsetsdir()
+        self.assertEqual(pdfsets_dir, first)
+        self.assertEqual(sorted(cmd.get_lhapdf_pdfsets_list(pdfsets_dir)), [2, 3])
+        cmd.copy_lhapdf_set([3], pdfsets_dir, require_local=False)
+        self.assertEqual(os.listdir(pjoin(self.libdir, 'PDFsets')), [])
+        cmd.copy_lhapdf_set([3], pdfsets_dir)
+        self.assertEqual(os.listdir(pjoin(self.libdir, 'PDFsets')), ['OTHER'])
+
+    def test_lhapdf5(self):
+        """LHAPDF 5 does not read LHAPDF_DATA_PATH and has another index"""
+        with open('%s.index' % self.installed, 'w') as fsock:
+            fsock.write('1 1 1 1 INSTALLED 1 1. 1. 1. 1. x\n')
+        extra = self.make_datadir('extra', {2: 'EXTRA'})
+        self.assertSets(self.get_cmd([extra], version='5.9.1'), {1: 'INSTALLED'})
+
+
+class TestPythia8MergingPlugin(unittest.TestCase):
+    """Since Pythia8 8.318, main164 loads its merging hook as a plugin, with
+    a readString that Pythia8 ignores after reading a card with Main:subrun
+    lines (all of ours): the card of a CKKW-L shower requests the plugin."""
+
+    def setUp(self):
+        import madgraph.various.banner as banner_mod
+        self.banner_mod = banner_mod
+        self.tmpdir = tempfile.mkdtemp(prefix='mg5_py8_merging')
+        self.template = open(pjoin(madgraph.MG5DIR, 'Template', 'LO', 'Cards',
+                                   'pythia8_card_default.dat')).read()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def make_pythia8(self, version):
+        """a fake Pythia8 installation, with main164.cc as in this version"""
+        py8 = pjoin(self.tmpdir, 'pythia%s' % version)
+        os.makedirs(pjoin(py8, 'share', 'Pythia8', 'examples'))
+        os.makedirs(pjoin(py8, 'lib'))
+        if version == '8318':
+            source = ('    pythia.readString("Init:plugins += {libpythia8amcatnloHooks.so"\n'
+                      '      "::aMCatNLOHooks}");\n')
+            open(pjoin(py8, 'lib', 'libpythia8amcatnloHooks.so'), 'w').close()
+        else:
+            source = '    pythia.setUserHooksPtr(mergingHooks);\n'
+        with open(pjoin(py8, 'share', 'Pythia8', 'examples', 'main164.cc'), 'w') as fsock:
+            fsock.write(source)
+        return py8
+
+    def setup_card(self, pythia8_path, run_type, use_mg5amc_py8_interface=False,
+                   **run_card):
+        """the card of the shower, as do_pythia8 sets it up"""
+        class FakeCmd(object):
+            pass
+        cmd = FakeCmd()
+        cmd.run_tag, cmd.run_name, cmd.me_dir = 'tag_1', 'run_01', self.tmpdir
+        cmd.to_store = []
+        cmd.options = {'run_mode': 2, 'pythia8_path': pythia8_path}
+        cmd.proc_characteristic = {'max_n_matched_jets': 2}
+        cmd.run_card = self.banner_mod.RunCardLO()
+        for name, value in run_card.items():
+            cmd.run_card[name] = value
+        card = self.banner_mod.PY8Card(self.template)
+        card.read(self.template + 'Merging:Process = guess\n', setter='user')
+        mecmd.MadEventCmd.setup_Pythia8RunAndCard(cmd, card, run_type,
+                                use_mg5amc_py8_interface=use_mg5amc_py8_interface)
+        return card
+
+    def test_ckkwl_requests_the_merging_plugin(self):
+        ckkwl = {'ickkw': 0, 'xqcut': 0.0, 'ktdurham': 30.0}
+        py8 = self.make_pythia8('8318')
+        card = self.setup_card(py8, 'CKKW', **ckkwl)
+        self.assertEqual(card.init_plugins,
+                         ['%s::aMCatNLOHooks::add' %
+                          os.path.abspath(pjoin(py8, 'lib', 'libpythia8amcatnloHooks.so'))])
+        # up to Pythia8 8.317, main164 sets the hook itself
+        card = self.setup_card(self.make_pythia8('8317'), 'CKKW', **ckkwl)
+        self.assertEqual(card.init_plugins, [])
+        # main164 does not merge an MLM shower
+        card = self.setup_card(py8, 'MLM', ickkw=1, xqcut=30.0)
+        self.assertEqual(card.init_plugins, [])
+
+        # the MG5aMC_PY8_interface sets the hook itself: its card loads no plugin
+        card = self.setup_card(py8, 'CKKW', use_mg5amc_py8_interface=True, **ckkwl)
+        self.assertEqual(card.init_plugins, [])
+        cmd_card = pjoin(self.tmpdir, 'tag_1_pythia8.cmd')
+        card.write(cmd_card, self.template, direct_pythia_input=True,
+                   use_mg5amc_py8_interface=True)
+        self.assertNotIn('init:plugins', open(cmd_card).read().lower())

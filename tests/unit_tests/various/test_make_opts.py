@@ -35,9 +35,11 @@ from __future__ import absolute_import
 import itertools
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 
 import madgraph.various.misc as misc
 import madgraph.interface.common_run_interface as common_run_interface
@@ -255,3 +257,63 @@ class TestUpdateMakeOptsFull(unittest.TestCase):
         self.assertEqual(bad, [],
             'reader saw %d make_opts without the compiler definitions in %d reads'
             % (len(bad), reads))
+
+
+class TestDefaultF2py(unittest.TestCase):
+    """The f2py used when f2py_compiler is not set (launchpad question 826244):
+    the one of the running Python, not the first f2py3 of the PATH."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix='test_f2py_')
+        for name in ['f2py', 'f2py3']:
+            path = pjoin(self.tmpdir, name)
+            open(path, 'w').close()
+            os.chmod(path, 0o755)
+        # fake numpy package, so that the test does not need numpy
+        self.numpy = pjoin(self.tmpdir, 'numpy')
+        os.makedirs(pjoin(self.numpy, 'f2py'))
+        env = unittest.mock.patch.dict(os.environ, {'PATH': self.tmpdir})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir)
+
+    def fake_numpy(self, installed):
+        spec = None
+        if installed:
+            spec = unittest.mock.Mock(origin=pjoin(self.numpy, '__init__.py'))
+        return unittest.mock.patch('importlib.util.find_spec', return_value=spec)
+
+    def test_f2py_of_the_running_python(self):
+        with self.fake_numpy(True), \
+             unittest.mock.patch.object(sys, 'executable', '/my env/bin/python3'):
+            self.assertEqual(misc.default_f2py(),
+                             "'/my env/bin/python3' -m numpy.f2py")
+            self.assertTrue(misc.has_f2py())
+
+    def test_f2py_from_the_path_without_numpy(self):
+        with self.fake_numpy(False):
+            self.assertEqual(misc.default_f2py(), 'f2py3')
+            os.remove(pjoin(self.tmpdir, 'f2py3'))
+            self.assertEqual(misc.default_f2py(), 'f2py')
+            os.remove(pjoin(self.tmpdir, 'f2py'))
+            self.assertIsNone(misc.default_f2py())
+            self.assertFalse(misc.has_f2py())
+
+    def test_set_fortran_compiler(self):
+        """what is written in make_opts, with and without f2py_compiler"""
+        import madgraph.iolibs.export_v4 as export_v4
+
+        exporter = unittest.mock.Mock(dir_path=self.tmpdir)
+        def chosen(f2py):
+            with unittest.mock.patch.object(misc, 'which', lambda prog: prog):
+                export_v4.ProcessExporterFortran.set_fortran_compiler(
+                    exporter, {'fortran': 'gfortran', 'f2py': f2py})
+            return exporter.replace_make_opt_f_compiler.call_args_list[0][0][0]['f2py']
+
+        with self.fake_numpy(True):
+            self.assertEqual(chosen('my_f2py'), 'my_f2py')
+            exporter.reset_mock()
+            self.assertEqual(chosen(None), misc.default_f2py())
+            self.assertTrue(chosen(None).endswith(' -m numpy.f2py'))

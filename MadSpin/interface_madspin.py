@@ -102,6 +102,12 @@ def decay_density_tensor(slot_identity, helicities, slot_densities):
     return density_dec
 
 
+class InfeasibleDecayReshuffle(madspin.MadSpinError):
+    """Raised when a drawn set of decay masses cannot be reshuffled into a
+    kinematically consistent set of momenta.
+    """
+    pass
+
 
 class MadSpinDegenerateWeight(madspin.MadSpinError):
     """The accept/reject cannot ever accept: every trial weight is structurally
@@ -252,6 +258,19 @@ class MadSpinOptions(banner.ConfigFile):
         self.add_param('global_order_coupling', '')
         self.add_param('identical_particle_in_prod_and_decay', 'average')
         self.add_param('beampol', [0., 0.], comment='beam polarisation of each beam in percent, -100 .. 100, exactly as the run_card polbeam1/polbeam2 (0 is unpolarised). Taken from the run_card of the production when it has one.')
+        self.add_param('auto_zero_width_PA', True,
+                       comment="spinmode = PA only (ignored otherwise). Set to zero "
+                       "the width of every particle MadSpin decays (the particles "
+                       "of the 'decay' lines present in the production) in the "
+                       "propagators of the matrix element of the production "
+                       "density matrix, and, in the decay density matrix of each "
+                       "such particle, in the propagators of that particle only "
+                       "(the top in 't > w+ b g'; the W propagator of "
+                       "'t > e+ ve b' keeps its width even when a W is decayed "
+                       "too), as the pole approximation requires. The param_card "
+                       "is untouched, so the Breit-Wigner sampling, the "
+                       "reshuffling, the propagator factor applied by MadSpin "
+                       "and the branching ratios keep the physical widths.")
         self.add_param('decay_output', 'auto',
                        allowed=['auto', 'unweighted', 'weighted'],
                        comment="whether MadSpin unweights its decays at all. 'auto' "
@@ -1005,6 +1024,10 @@ class MadSpinInterface(extended_cmd.Cmd):
             elif line.startswith('import model'):
                 if model_name in line:
                     final_model = True
+
+        # same t-channel widths as the generation (aMC@NLO keeps them)
+        if rwgt_interface.ReweightInterface.keep_tchannel_width(self.banner):
+            self.mg5cmd.options['zerowidth_tchannel'] = False
                     
                 
     def import_model(self, args):
@@ -2016,6 +2039,7 @@ class MadSpinInterface(extended_cmd.Cmd):
                 "density matrix to restrict, so they are only available in the "
                 "density spin modes (madspin/full, PA, onshell). Got "
                 "spinmode=%s." % spinmode)
+        self._announce_zero_width()
         # The density modes decide about the '@' grouping later, in run_onshell,
         # where the production events say how many of each particle an event
         # carries. These two never can, so say it now rather than after the
@@ -2027,6 +2051,7 @@ class MadSpinInterface(extended_cmd.Cmd):
         # directory is read back: everything in there was computed from a
         # param_card, and none of it is re-measured on reuse.
         self._check_reused_param_card()
+        self._check_reused_zero_width()
 
         if spinmode in ["none"]:
             out = self.run_bridge(line)
@@ -2806,6 +2831,114 @@ class MadSpinInterface(extended_cmd.Cmd):
             current.write(stamp)
         except (IOError, OSError) as error:
             logger.debug('could not record the parameters of %s: %s',
+                         directory, error)
+
+    def _zero_width_pdgs(self):
+        """The sorted, sign-less pdg codes of the particles whose propagators
+        auto_zero_width_PA writes with a zero width (``output standalone
+        --zerowidth_decay=``, see decay_all_events_onshell.generate_all_matrix_element
+        and ProcessExporterFortranSA.get_zerowidth_pdgs): in the production
+        density matrix element, and each one in its own decay density matrix
+        element only.
+
+        Non-empty only for spinmode = PA with auto_zero_width_PA: then every
+        particle MadSpin decays, i.e. the initial particle of each 'decay'
+        line (a multiparticle label counts for all its members) that is in
+        the final state of the production. The Python-side propagator of
+        those particles keeps its width.
+        """
+        if self.options['spinmode'] != 'PA' or \
+                not self.options['auto_zero_width_PA']:
+            return []
+        # Only particles the production does have in its final state: the
+        # default card carries 'decay z > ...' for every process, which must
+        # not zero the Z width of a sample without a Z. Without a proc_card
+        # (hepmc/lhe_no_banner input) nothing restricts the list.
+        final_state = set(abs(int(pid)) for pid in
+                          (getattr(self, 'final_state', None) or ()))
+        pdgs = set()
+        for label in self.list_branches:
+            pdgs.update(self._label_to_abs_pdgs(label))
+        if final_state:
+            pdgs &= final_state
+        return sorted(pdgs)
+
+    def _label_to_abs_pdgs(self, label):
+        """The sign-less pdgs a particle or multiparticle label stands for."""
+        multiparticles = getattr(self.mg5cmd, '_multiparticles', {}) or {}
+        if label in multiparticles:
+            return set(abs(int(pid)) for pid in multiparticles[label])
+        name2pdg = self.model.get('name2pdg') if self.model else {}
+        if label in name2pdg:
+            return set([abs(int(name2pdg[label]))])
+        return set()
+
+    def _announce_zero_width(self):
+        """Say which widths auto_zero_width_PA zeroes (PA only)."""
+        pdgs = self._zero_width_pdgs()
+        if pdgs:
+            logger.info("MadSpin PA: propagators of pdg %s have a zero width "
+                        "in the production density matrix element, and each "
+                        "one in its own decay density matrix element only "
+                        "('set auto_zero_width_PA False' to keep the widths).",
+                        ', '.join(str(pid) for pid in pdgs))
+
+    # Record of the widths a reusable directory zeroed in its density matrix
+    # elements (see _zero_width_pdgs). Kept out of PARAM_CARD_STAMP on purpose:
+    # that stamp is the banner's card, which auto_zero_width_PA does not touch.
+    ZERO_WIDTH_STAMP = 'ms_zero_width.dat'
+
+    def _check_reused_zero_width(self):
+        """Refuse to reuse a directory whose cached maximum weights were
+        measured with other widths zeroed in the density matrix elements.
+
+        The maximum weights (max_wgt*, pure_interference*) are ratios of
+        density-matrix contractions, i.e. of exactly the matrix elements this
+        option changes; the rest of the cache (decay gridpacks, partial widths)
+        does not depend on it. A missing stamp means an empty list: either the
+        directory predates the option or nothing was zeroed, and in both cases
+        the matrix elements had the param_card widths.
+        """
+        current = self._zero_width_pdgs()
+        reusing = self._reused_directory()
+        directory = reusing or (self.options['curr_dir'] and
+                                os.path.realpath(self.options['curr_dir']))
+        if not directory:
+            return
+        stamp = pjoin(directory, self.ZERO_WIDTH_STAMP)
+        if reusing and any(misc.glob(pattern, directory)
+                           for pattern in ('max_wgt*', 'pure_interference*')):
+            previous = []
+            if os.path.exists(stamp):
+                try:
+                    previous = sorted(int(tok) for tok in open(stamp).read().split())
+                except (IOError, OSError, ValueError) as error:
+                    logger.debug('unreadable %s (%s)', stamp, error)
+                    previous = None
+            if previous is not None and previous != current:
+                raise MadSpinStaleParameters(
+                    "MadSpin is reusing %s, whose density matrix elements "
+                    "had the width of pdg %s set to zero, while this run zeroes "
+                    "pdg %s (auto_zero_width_PA, spinmode=PA).\n"
+                    "\n"
+                    "The maximum weights cached there were measured with those "
+                    "other matrix elements and are not re-measured on reuse. "
+                    "Point 'ms_dir'/'use_old_dir' at a fresh directory (or "
+                    "remove %s), or set auto_zero_width_PA to match how it was "
+                    "built, and rerun."
+                    % (directory, previous or '[]', current or '[]', directory))
+            return
+        # (re)built from scratch: record what it is built with
+        try:
+            if current:
+                if not os.path.isdir(directory):
+                    os.makedirs(directory)
+                with open(stamp, 'w') as fsock:
+                    fsock.write(' '.join(str(pid) for pid in current) + '\n')
+            elif os.path.exists(stamp):
+                os.remove(stamp)
+        except (IOError, OSError) as error:
+            logger.debug('could not record the zeroed widths in %s: %s',
                          directory, error)
 
     @classmethod
@@ -5030,12 +5163,29 @@ class MadSpinInterface(extended_cmd.Cmd):
                 offshell_density = density_method and not density_pole_approximation
                 prod_trial = lhe_parser.Event(str(production)) if offshell_density else production
 
-                if prod_density_cached is None or not density_pole_approximation:
-                    full_evt, wgt, prod_density_cached = self.get_onshell_evt_and_wgt(
-                        prod_trial, decays, decay_dict, build_event=build_event)
-                else:
-                    full_evt, wgt, _ = self.get_onshell_evt_and_wgt(
-                        prod_trial, decays, decay_dict, prod_density_cached, build_event=build_event)
+                # Cache the production density to save time.
+                try:
+                    if prod_density_cached is None or not density_pole_approximation:
+                        full_evt, wgt, prod_density_cached = self.get_onshell_evt_and_wgt(
+                            prod_trial, decays, decay_dict, build_event=build_event)
+                    else:
+                        full_evt, wgt, _ = self.get_onshell_evt_and_wgt(
+                            prod_trial, decays, decay_dict, prod_density_cached, build_event=build_event)
+                except InfeasibleDecayReshuffle: # decay configuration kinematically impossible for this prod event
+                    # Unweighted events: reject trial and redraw decay event
+                    # event weight is kept track of by nb_try which is already incremented.
+                    if not no_joint_test:
+                        continue
+                    # Pure interference / weighted events
+                    # Spyros: I guess we should break ?
+                    # also do something with dead_trials? 
+                    # for the moment I throw an exception until it is implemented properly
+                    else:
+                        raise madspin.MadSpinError(
+                            "Decay configuration kinematically impossible."
+                            "Solution not yet implemented for weighted events."
+                        )
+
                 jac = 1
                 if (density_needs_reshuffle and not offshell_density
                         and self.options['density_keep_jacobian']):
@@ -5146,6 +5296,23 @@ class MadSpinInterface(extended_cmd.Cmd):
                         full_evt = lhe_parser.Event(str(production))
                         full_evt = full_evt.add_decays(decays)
                         jac = full_evt.reshuffle_production()
+                        if jac <= 0:
+                            # The production or the decays cannot be reshuffled
+                            # onto the drawn masses: full_evt is only half
+                            # updated and must not be written as it is.
+                            if not no_joint_test:
+                                # redraw, as for any rejected trial
+                                carry = 1.0
+                                continue
+                            # one draw per production event: a dead trial,
+                            # exactly as a jacobian <= 0 with
+                            # density_keep_jacobian = True
+                            nb_pi_dead += 1
+                            carry = 1.0
+                            if pi_unweighted:
+                                pi_rejected = True
+                                break
+                            pi_factor = 0.0
                     elif full_evt is None:
                         # No-reshuffle density mode still needs a concrete event to write out.
                         if density_method and density_pole_approximation:
@@ -7233,13 +7400,26 @@ class MadSpinInterface(extended_cmd.Cmd):
                 # reshuffle jacobian (now folded into wgt) is taken from the onshell
                 # reference each draw.
                 prod_draw = lhe_parser.Event(str(base_event)) if offshell_density else base_event
-                if density_matrix_prod is None:
-                    _, wgt, density_matrix_prod = self.get_onshell_evt_and_wgt(
-                        prod_draw, decays, decay_dict, build_event=False)
-                else:
-                    wgt = self.get_onshell_evt_and_wgt(
-                        prod_draw, decays, decay_dict, density_matrix_prod,
-                        build_event=False)[1]
+                try:
+                    if density_matrix_prod is None:
+                        _, wgt, density_matrix_prod = self.get_onshell_evt_and_wgt(
+                            prod_draw, decays, decay_dict, build_event=False)
+                    else:
+                        wgt = self.get_onshell_evt_and_wgt(
+                            prod_draw, decays, decay_dict, density_matrix_prod,
+                            build_event=False)[1]
+                except InfeasibleDecayReshuffle:
+                    # For pure interference or weighted output count failed reshuffles as
+                    # zero-weight draws, so they enter the c and <|W|> averages correctly.
+                    if probe_c:
+                        pi_c_n += 1
+                        pi_absw_n += 1
+                        ev_absw_n += 1
+                        self._pi_unrestricted_wgt = None
+                        self._pi_unrestricted_me = None
+                    # For unweighted output, a failed reshuffled carries 0 weight and is rejected
+                    # so it contributes to the max-weight scan as a zero-weight draw.
+                    continue
                 jac = 1
                 if (density_needs_reshuffle and not offshell_density
                         and self.options['density_keep_jacobian']):
@@ -11137,8 +11317,13 @@ class MadSpinInterface(extended_cmd.Cmd):
                 for key in decays:
                     for dec in decays[key]:
                         jac *= dec.reshuffle_decayevt()
-                if jac == 0:
-                    raise Exception
+                        if jac == 0:
+                            # Zero Jacobian means the reshuffling failed to find a kinematically
+                            # consistent set of momenta for the drawn masses.
+                            # Raise dedicated exception to signal this, so that new masses are
+                            # drawn and the production is reshuffled again (not just the decays,
+                            # which would be inconsistent).
+                            raise InfeasibleDecayReshuffle()
                 # hand the reshuffling jacobian back to the caller (folded into
                 # the accept/reject weight) instead of discarding it.
                 jac_reshuffle = jac

@@ -24,6 +24,7 @@ import shutil
 pjoin = os.path.join
 
 from subprocess import Popen, PIPE, STDOUT
+from unittest import mock
 
 root_path = os.path.split(os.path.dirname(os.path.realpath( __file__ )))[0]
 sys.path.insert(0, os.path.join(root_path,'..','..'))
@@ -36,6 +37,7 @@ import copy
 import array
 import collections
 import inspect
+import itertools
 import math
 import random
 
@@ -3440,6 +3442,45 @@ class TestUnweightRangeWeightPaths(unittest.TestCase):
                                 nb_events=4)
         self.assertEqual([round(w, 9) for w in wgts], [2.0, 0.0, 2.0, 0.0])
         self.assertEqual(stats['nb_pi_dead'], 2)
+
+    def _run_failing_reshuffle(self, stub, ctx, jacobians, nb_events=4):
+        """density_keep_jacobian = False, with the given jacobians (cycled) for
+        the reshuffle made after the acceptance. A failed one leaves the event
+        half updated, which the marker weight shows if it is written."""
+        jacs = itertools.cycle(jacobians)
+
+        def reshuffle(event, _allow_retry=True):
+            jac = next(jacs)
+            if jac <= 0:
+                event.wgt = 1e6
+            return jac
+        with mock.patch.object(lhe_parser.Event, 'reshuffle_production',
+                               reshuffle):
+            return self._run(stub, dict(ctx, density_needs_reshuffle=True),
+                             nb_events=nb_events)
+
+    def test_a_reshuffle_failing_after_the_acceptance_is_redrawn(self):
+        random.seed(7)
+        stub = self._Stub([1.0])
+        wgts, stats = self._run_failing_reshuffle(stub, self._ctx(),
+                                                  [1.0, 0, -1])
+        self.assertEqual([round(w, 9) for w in wgts], [2.0] * 4)
+        self.assertGreater(stats['nb_try'], 4)
+
+    def test_a_reshuffle_failing_after_the_only_draw_has_no_weight(self):
+        """No redraw in these modes: weight 0, or nothing written."""
+        random.seed(7)
+        stub = self._Stub([0.5])
+        wgts, stats = self._run_failing_reshuffle(
+            stub, self._ctx(weighted_decay=True), [1.0, 0])
+        self.assertEqual([round(w, 9) for w in wgts], [2.0, 0.0, 2.0, 0.0])
+        self.assertEqual(stats['nb_pi_dead'], 2)
+        stub = self._Stub([1.0, -1.0], pure_interference='w+ = 0 T')
+        wgts, stats = self._run_failing_reshuffle(
+            stub, self._ctx(pure_interference_unweighted=True), [1.0, 1.0, 0])
+        self.assertEqual(len(wgts), 3)
+        self.assertEqual(stats['nb_pi_reject'], 1)
+        self.assertEqual(set(abs(round(w, 9)) for w in wgts), {1.0})
 
     def test_the_unweighted_interference_path_does_not_test_twice(self):
         """THE regression. Every trial here has |W| = maxwgt, so the |W| test
@@ -11609,6 +11650,135 @@ class TestReusedMsDirParameters(unittest.TestCase):
         self._build(ms_dir=self.tmpdir)
         self.assertTrue(os.path.exists(pjoin(self.tmpdir,
                                              'ms_param_card.dat')))
+
+
+class TestAutoZeroWidthPA(unittest.TestCase):
+    """auto_zero_width_PA: with spinmode = PA the propagators of the particles
+    MadSpin decays are written with a zero width (output standalone
+    --zerowidth_decay=, see tests/unit_tests/iolibs/test_helas_call_writers.py and
+    the acceptance test test_standalone_zerowidth). Here: which particles,
+    the option passed to MG5, and the reuse guard."""
+
+    NAME2PDG = {'t': 6, 't~': -6, 'z': 23, 'w+': 24, 'w-': -24}
+
+    def setUp(self):
+        import tempfile
+        self.tmpdir = tempfile.mkdtemp(prefix='ms_zero_width_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _interface(self, spinmode='PA', auto=True, branches=('t', 't~'),
+                   multiparticles=None, ms_dir=None, final_state=None):
+        interface = interface_madspin.MadSpinInterface
+
+        class Stub(object):
+            ZERO_WIDTH_STAMP = interface.ZERO_WIDTH_STAMP
+            _zero_width_pdgs = interface._zero_width_pdgs
+            _label_to_abs_pdgs = interface._label_to_abs_pdgs
+            _announce_zero_width = interface._announce_zero_width
+            _reused_directory = interface._reused_directory
+            _check_reused_zero_width = interface._check_reused_zero_width
+
+        class MG5(object):
+            _multiparticles = multiparticles or {}
+        stub = Stub()
+        stub.options = interface_madspin.MadSpinOptions()
+        stub.options['spinmode'] = spinmode
+        stub.options['auto_zero_width_PA'] = auto
+        stub.options['ms_dir'] = ms_dir or ''
+        stub.options['curr_dir'] = ''
+        stub.model = {'name2pdg': self.NAME2PDG}
+        stub.mg5cmd = MG5()
+        stub.final_state = set(final_state or ())
+        stub.list_branches = dict((b, ['%s > x y' % b]) for b in branches)
+        return stub
+
+    def _option(self, mscmd):
+        class Gen(object):
+            zerowidth_decay_pdgs = \
+                madspin.decay_all_events_onshell.zerowidth_decay_pdgs
+        gen = Gen()
+        gen.mscmd = mscmd
+        return gen.zerowidth_decay_pdgs()
+
+    # ------------------------------------------------------------------
+    # which particles
+    # ------------------------------------------------------------------
+
+    def test_default_is_true(self):
+        self.assertTrue(interface_madspin.MadSpinOptions()['auto_zero_width_PA'])
+
+    def test_pa_zeroes_the_decayed_particles(self):
+        self.assertEqual(self._interface()._zero_width_pdgs(), [6])
+        self.assertEqual(self._interface(branches=('t', 'z'))
+                         ._zero_width_pdgs(), [6, 23])
+
+    def test_only_particles_of_the_production_final_state(self):
+        """The default card decays the z of every process: a sample without
+        a Z must keep its Z width."""
+        stub = self._interface(branches=('t', 't~', 'w+', 'z'),
+                               final_state=[6, -6, 24])
+        self.assertEqual(stub._zero_width_pdgs(), [6, 24])
+        stub.final_state = set()  # no proc_card: no restriction
+        self.assertEqual(stub._zero_width_pdgs(), [6, 23, 24])
+
+    def test_multiparticle_labels_count_for_all_members(self):
+        stub = self._interface(branches=('wpm',),
+                               multiparticles={'wpm': [24, -24]})
+        self.assertEqual(stub._zero_width_pdgs(), [24])
+
+    def test_nothing_outside_pa_or_when_switched_off(self):
+        for spinmode in ('madspin', 'full', 'onshell', 'none', 'madspin_v1',
+                         'onshell_v1'):
+            self.assertEqual(self._interface(spinmode=spinmode)
+                             ._zero_width_pdgs(), [])
+        self.assertEqual(self._interface(auto=False)._zero_width_pdgs(), [])
+
+    # ------------------------------------------------------------------
+    # what MG5 is asked for
+    # ------------------------------------------------------------------
+
+    def test_the_output_option(self):
+        self.assertEqual(self._option(self._interface(
+            branches=('t', 't~', 'w+'), final_state=[6, -6, 24])),
+            '6,24')
+        self.assertEqual(self._option(self._interface(auto=False)), '')
+        self.assertEqual(self._option(self._interface(spinmode='madspin')), '')
+        self.assertEqual(self._option(object()), '')
+
+    # ------------------------------------------------------------------
+    # reuse of an ms_dir
+    # ------------------------------------------------------------------
+
+    def test_cached_max_weight_with_another_setting_is_refused(self):
+        ms_dir = pjoin(self.tmpdir, 'ms_dir')
+        self._interface(ms_dir=ms_dir)._check_reused_zero_width()
+        self.assertEqual(open(pjoin(ms_dir, 'ms_zero_width.dat')).read(),
+                         '6\n')
+        open(pjoin(ms_dir, 'max_wgt'), 'w').write('1.0')
+        self._interface(ms_dir=ms_dir)._check_reused_zero_width()
+        for stub in (self._interface(ms_dir=ms_dir, auto=False),
+                     self._interface(ms_dir=ms_dir, branches=('t', 'z'))):
+            self.assertRaises(interface_madspin.MadSpinStaleParameters,
+                              stub._check_reused_zero_width)
+
+    def test_an_unstamped_cache_means_no_zero_width(self):
+        ms_dir = pjoin(self.tmpdir, 'ms_dir')
+        os.makedirs(ms_dir)
+        open(pjoin(ms_dir, 'max_wgt'), 'w').write('1.0')
+        self._interface(ms_dir=ms_dir, auto=False)._check_reused_zero_width()
+        self._interface(ms_dir=ms_dir, spinmode='madspin')\
+            ._check_reused_zero_width()
+        self.assertRaises(interface_madspin.MadSpinStaleParameters,
+                          self._interface(ms_dir=ms_dir)
+                          ._check_reused_zero_width)
+
+    def test_decay_gridpacks_alone_do_not_depend_on_it(self):
+        ms_dir = pjoin(self.tmpdir, 'ms_dir')
+        os.makedirs(pjoin(ms_dir, 'decay_6_1'))
+        self._interface(ms_dir=ms_dir)._check_reused_zero_width()
+        self.assertTrue(os.path.exists(pjoin(ms_dir, 'ms_zero_width.dat')))
 
 
 class TestDecayChainIdenticalFactor(unittest.TestCase):

@@ -33,8 +33,7 @@ c     Global
 c
       include 'vector.inc' ! defines VECSIZE_MEMMAX
       include 'coupl.inc' ! mass and width info - needs VECSIZE_MEMMAX (defined in vector.inc)
-      double precision stot
-      common/to_stot/stot
+      include 'to_stot.inc'
 
       do i=1,nexternal
          ipdg(i) = idup(i,1,1)
