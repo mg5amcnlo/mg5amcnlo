@@ -5,6 +5,11 @@ ANNOUNCEMENT:
    A new LTS (based on the current 3.5.X) is starting now and will act as the stable release for the coming years.
 
 3.8.2 (XX/XX/XX):
+    OM: f2py: when f2py_compiler is not set, use the f2py of the Python running MG5aMC
+        (python -m numpy.f2py). f2py3 in the PATH had priority over f2py and could belong to another
+        Python, which then failed to import the compiled module. The f2pyX.Y/f2py3/f2py of the PATH are
+        now only used if that Python has no numpy. To compile an existing output with another Python,
+        set the environment variable F2PY. Thanks to Hannes (launchpad question 826244).
     OM: NLO with mixed QCD+QED corrections: the extra counterterm Born of a g/a > q q~ splitting
         (born_cnt_*.f) was divided twice by the colour denominator for one photon helicity. Wrong
         whenever that Born has a colour matrix with a denominator (two gluons and a quark line,
