@@ -624,6 +624,13 @@ class HelpToCmd(cmd.HelpCmd):
         logger.info(" > allowed coupling operator are: \"==\", \"=\", \"<=\" and \">\".")
         logger.info("    \"==\" request exactly that number of coupling while \"=\" is interpreted as \"<=\".")
         logger.info(" > To generate a second process use the \"add process\" command")
+        logger.info("Particle multiplicity constraints in the forbidden list:",'$MG:BOLD')
+        logger.info(" > A particle name of the '/' list can be followed by a multiplicity")
+        logger.info("   constraint 'NAME OP N', where OP is one of \">=\", \">\", \"<=\" or \"<\".")
+        logger.info("   A diagram is kept only if the number of lines of that particle in")
+        logger.info("   the diagram satisfies all such constraints.")
+        logger.info(" > Example: generate e+ e- > mu+ mu- / a z>=1",'$MG:color:GREEN')
+        logger.info("   keeps only the diagrams with at least one Z line.")
         logger.info("Decay chain syntax:",'$MG:BOLD')
         logger.info(" o core process, decay1, (decay2, (decay2', ...)), ...  etc")
         logger.info(" o Example: generate p p > t~ t QED=0, (t~ > W- b~, W- > l- vl~), t > j j b @2",'$MG:color:GREEN')
@@ -666,6 +673,13 @@ class HelpToCmd(cmd.HelpCmd):
         logger.info("   orders to ensure maximum number of QCD vertices.")
         logger.info(" > Note that if there are more than one non-QCD coupling type,")
         logger.info("   coupling orders need to be specified by hand.")
+        logger.info("Particle multiplicity constraints in the forbidden list:",'$MG:BOLD')
+        logger.info(" > A particle name of the '/' list can be followed by a multiplicity")
+        logger.info("   constraint 'NAME OP N', where OP is one of \">=\", \">\", \"<=\" or \"<\".")
+        logger.info("   A diagram is kept only if the number of lines of that particle in")
+        logger.info("   the diagram satisfies all such constraints.")
+        logger.info(" > Example: add process e+ e- > mu+ mu- / a z>=1",'$MG:color:GREEN')
+        logger.info("   keeps only the diagrams with at least one Z line.")
         logger.info("Decay chain syntax:",'$MG:BOLD')
         logger.info(" o core process, decay1, (decay2, (decay2', ...)), ...  etc")
         logger.info(" o Example: add process p p > t~ t QED=0, (t~ > W- b~, W- > l- vl~), t > j j b @2",'$MG:color:GREEN')
@@ -1130,6 +1144,25 @@ class CheckValidForCmd(cmd.CheckCmd):
 
         return param_card
 
+    # Particle multiplicity constraint in a forbidden particle list: z0>=1
+    _particle_count_constraint = re.compile(
+        r'(?<![\w~+\-.=<>^*])([A-Za-z0-9_~+\-]+?)\s*(>=|<=|<|>)\s*(\d+)(?![\w.=<>])')
+
+    @classmethod
+    def _sub_particle_count_constraints(cls, repl, line):
+        """Replace the multiplicity constraints of a process line. They are only
+        looked for in the forbidden list of each process of a decay chain (from
+        its '/' to the next comma or parenthesis): the '>' of the decay
+        '/ a, 6 > 5 24' is not a constraint."""
+
+        out = []
+        for piece in re.split(r'([,()])', line):
+            head, slash, forbidden = piece.partition('/')
+            if slash:
+                forbidden = cls._particle_count_constraint.sub(repl, forbidden)
+            out.append(head + slash + forbidden)
+        return ''.join(out)
+
     def check_generate(self, args):
         """check the validity of args"""
 
@@ -1161,6 +1194,10 @@ class CheckValidForCmd(cmd.CheckCmd):
     def check_process_format(self, process):
         """ check the validity of the string given to describe a format """
 
+        # Multiplicity constraints of the forbidden list contain '>' operators
+        # which must not be counted as process separators.
+        process = self._sub_particle_count_constraints(' ', process)
+
         #check balance of paranthesis
         if process.count('(') != process.count(')'):
             raise self.InvalidCmd('Invalid Format, no balance between open and close parenthesis')
@@ -1175,14 +1212,14 @@ class CheckValidForCmd(cmd.CheckCmd):
             return
 
         # request that we have one or two > in the process
-        nbsep = len(re.findall(r'>\D', process)) # not use process.count because of QCD^2>2
+        nbsep = len(re.findall(r'>(?!=)\D', process)) # not use process.count because of QCD^2>2
         if nbsep not in [1,2]:
             raise self.InvalidCmd(
                'wrong format for \"%s\" this part requires one or two symbols \'>\', %s found'
                % (process, nbsep))
 
         # we need at least one particles in each pieces
-        particles_parts = re.split(r'>\D', process)
+        particles_parts = re.split(r'>(?!=)\D', process)
         for particles in particles_parts:
             if re.match(r'^\s*$', particles):
                 raise self.InvalidCmd(
@@ -5102,6 +5139,37 @@ This implies that with decay chains:
         a ProcessDefinition."""
 
         orig_line = line
+        # Extract the particle multiplicity constraints from the forbidden
+        # particle part of the line (e.g. '/ a z0>=1 zt<=1'). They are not
+        # particle ids and are applied on the diagrams after their generation
+        # (see diagram_generation.Amplitude.apply_particle_count_constraints).
+        count_constraints = []
+        if '/' in line and self._curr_model:
+            model = self._curr_model
+            # coupling orders can also follow the forbidden list
+            order_names = set(order.lower() for order in
+                                               model.get('coupling_orders'))
+            order_names.add('weighted')
+
+            def _extract_count_constraint(match):
+                name, operator, value = match.groups()
+                if name.lower() in order_names:
+                    return match.group(0)
+                if not model['case_sensitive']:
+                    name = name.lower()
+                if model['particles'].get_copy(name) is None and \
+                                        name not in self._multiparticles:
+                    raise self.InvalidCmd('No particle %s in model (particle' % name + \
+                                          ' multiplicity constraint)')
+                count_constraints.append((name, operator, int(value)))
+                return ' '
+
+            line = self._sub_particle_count_constraints(
+                                              _extract_count_constraint, line)
+            head, forbidden_part = line.split('/', 1)
+            if not forbidden_part.strip():
+                line = head
+
         # Check basic validity of the line
         if not len(re.findall(r'>\D', line)) in [1,2]:
             self.do_help('generate')
@@ -5740,6 +5808,15 @@ This implies that with decay chains:
             
             sqorders_types = dict([(k,v[1]) for k, v in squared_orders.items()]) 
             
+            particle_count_constraints = []
+            for name, operator, value in count_constraints:
+                id_lists = self.extract_particle_ids(name)
+                if id_lists and isinstance(id_lists[0], int):
+                    id_lists = [id_lists]
+                ids = tuple(sorted(set(abs(pid) for id_list in id_lists \
+                                                         for pid in id_list)))
+                particle_count_constraints.append((name, ids, operator, value))
+
             out = base_objects.ProcessDefinition({'legs': myleglist,
                               'model': self._curr_model,
                               'id': proc_number,
@@ -5748,6 +5825,7 @@ This implies that with decay chains:
                               'sqorders_types':sqorders_types,
                               'constrained_orders': constrained_orders,
                               'forbidden_particles': forbidden_particle_ids,
+                              'particle_count_constraints': particle_count_constraints,
                               'forbidden_onsh_s_channels': forbidden_onsh_schannel_ids,
                               'forbidden_s_channels': forbidden_schannel_ids,
                               'required_s_channels': required_schannel_ids,
