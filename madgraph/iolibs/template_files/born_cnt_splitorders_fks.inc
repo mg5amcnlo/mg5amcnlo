@@ -326,7 +326,6 @@ C don't chache for extra counterterms
           ENDDO
         ENDDO
         ENDDO
-        BORNS(:,:)=BORNS(:,:)/DENOM
 
 
 c        Do I = 1, NGRAPHS
@@ -340,6 +339,9 @@ c          Jamp2(i,J)=Jamp2(i,J)+Jamp(i,J)*dconjg(Jamp(i,J))
         ENDDO
       endif
       Enddo
+C Divide by DENOM once, after the loop: inside it, the
+C ihel=-1 slot was divided again by the ihel=+1 pass.
+      BORNS(:,:)=BORNS(:,:)/DENOM
       do i = 1, nsqampso
       ans(1,i) = borns(1,i) + borns(2,i) 
       enddo

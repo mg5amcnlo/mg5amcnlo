@@ -2328,7 +2328,10 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
                     elif __debug__ and line:
                         logger.debug(line[:-1])
                 if p.returncode !=0:
-                    logger.error("Reweighting failed")
+                    # The next steps (decay, shower, ...) can still run: only
+                    # record the failure, for the exit code of the launchers.
+                    self.last_error = self.InvalidCmd("Reweighting failed: the reweight process exited with code %s" % p.returncode)
+                    logger.error(str(self.last_error))
                     return
                 self.results = self.load_results_db()
                 # forbid this function to create an empty item in results.
@@ -2411,8 +2414,19 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
                         #stdout = open(pjoin(self.me_dir,'Events', self.run_name, 'reweight%s.log' % i),'w')
                         new_command.append('--multicore=wait')
                     mycluster.submit(prog=command[0], argument=new_command[1:], stdout=stdout, cwd=os.getcwd())
-                mycluster.wait(self.me_dir,update_status)
-                devnull.close()
+                try:
+                    mycluster.wait(self.me_dir,update_status)
+                except Exception as error:
+                    # as for a single core: the events are unchanged and the
+                    # next steps can still run
+                    self.last_error = error
+                    logger.error("Reweighting failed: %s" % error)
+                    for path in all_lhe:
+                        if os.path.exists(path):
+                            os.remove(path)
+                    return
+                finally:
+                    devnull.close()
                 logger.info("Collect and combine the various output file.")
 
                 if reweight_mode == 'density':
@@ -5052,38 +5066,32 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
                             os.remove(pjoin(pdfsets_dir, name))
                     except Exception as error:
                         logger.debug('%s', error)
-            if not require_local and (os.path.exists(pjoin(pdfsets_dir, pdfset)) or \
-                                    os.path.isdir(pjoin(pdfsets_dir, pdfset))):
-                self.patch_lhapdf_info_file(pjoin(pdfsets_dir, pdfset))
+            # the set can be in pdfsets_dir or in any directory of LHAPDF_DATA_PATH
+            set_dir = pdfsets_dir
+            for path in [pdfsets_dir] + os.environ.get('LHAPDF_DATA_PATH', '').split(':'):
+                if path and os.path.exists(pjoin(path, pdfset)):
+                    set_dir = path
+                    break
+            if not require_local and os.path.exists(pjoin(set_dir, pdfset)):
+                self.patch_lhapdf_info_file(pjoin(set_dir, pdfset))
                 continue
-            if not require_local:
-                if 'LHAPDF_DATA_PATH' in os.environ:
-                    found = False
-                    for path in os.environ['LHAPDF_DATA_PATH'].split(":"):
-                        if (os.path.exists(pjoin(path, pdfset)) or \
-                                    os.path.isdir(pjoin(path, pdfset))):
-                            found =True
-                            break
-                    if found:
-                        self.patch_lhapdf_info_file(pjoin(path, pdfset))
-                        continue
 
             # ensure that the set used at run time has the metadata required
             # by recent LHAPDF versions: the code can read the global copy
             # (in particular if the local one is not picked up), and the
             # local copy is created from it.
-            self.patch_lhapdf_info_file(pjoin(pdfsets_dir, pdfset))
+            self.patch_lhapdf_info_file(pjoin(set_dir, pdfset))
 
             #check that the pdfset is not already there
             if not os.path.exists(pjoin(self.me_dir, 'lib', 'PDFsets', pdfset)) and \
                not os.path.isdir(pjoin(self.me_dir, 'lib', 'PDFsets', pdfset)):
 
-                if pdfset and not os.path.exists(pjoin(pdfsets_dir, pdfset)):
+                if pdfset and not os.path.exists(pjoin(set_dir, pdfset)):
                     self.install_lhapdf_pdfset(pdfsets_dir, pdfset)
                     self.patch_lhapdf_info_file(pjoin(pdfsets_dir, pdfset))
 
-                if os.path.exists(pjoin(pdfsets_dir, pdfset)):
-                    files.cp(pjoin(pdfsets_dir, pdfset), pjoin(self.me_dir, 'lib', 'PDFsets'))
+                if os.path.exists(pjoin(set_dir, pdfset)):
+                    files.cp(pjoin(set_dir, pdfset), pjoin(self.me_dir, 'lib', 'PDFsets'))
                 elif os.path.exists(pjoin(os.path.dirname(pdfsets_dir), pdfset)):
                     self.patch_lhapdf_info_file(pjoin(os.path.dirname(pdfsets_dir), pdfset))
                     files.cp(pjoin(os.path.dirname(pdfsets_dir), pdfset), pjoin(self.me_dir, 'lib', 'PDFsets'))
@@ -5235,9 +5243,15 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
     def get_lhapdf_pdfsets_list(self, pdfsets_dir):
         """read the PDFsets.index file, which should be located in the same
         place as pdfsets_dir, and return a list of dictionaries with the information
-        about each pdf set"""
+        about each pdf set. The sets of the directories in LHAPDF_DATA_PATH are added:
+        for the same lhaid, the first directory has priority (as in LHAPDF)."""
         lhapdf_version = self.get_lhapdf_version()
-        return self.get_lhapdf_pdfsets_list_static(pdfsets_dir, lhapdf_version)
+        pdfsets = self.get_lhapdf_pdfsets_list_static(pdfsets_dir, lhapdf_version)
+        if not lhapdf_version.startswith('5.'):
+            for path in reversed(os.environ.get('LHAPDF_DATA_PATH', '').split(':')):
+                if path and os.path.exists(pjoin(path, 'pdfsets.index')):
+                    pdfsets.update(self.get_lhapdf_pdfsets_list_static(path, lhapdf_version))
+        return pdfsets
 
     @staticmethod
     def get_lhapdf_pdfsets_list_static(pdfsets_dir, lhapdf_version):
@@ -5290,9 +5304,9 @@ class CommonRunCmd(HelpToCmd, CheckValidForCmd, cmd.Cmd):
             else:
                 raise
                 
-        # this will be removed once some issues in lhapdf6 will be fixed
-        if lhapdf_version.startswith('6.0'):
-            raise MadGraph5Error('LHAPDF 6.0.x not supported. Please use v6.1 or later')
+        # the PDF glue (pdf_lhapdf62.cc) requires LHAPDF 6.2 or later
+        if lhapdf_version.startswith(('6.0.', '6.1.')):
+            raise MadGraph5Error('LHAPDF %s not supported. Please use v6.2 or later' % lhapdf_version)
         return lhapdf_version
 
 

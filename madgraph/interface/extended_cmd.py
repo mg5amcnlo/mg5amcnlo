@@ -1520,6 +1520,8 @@ class Cmd(CheckCmd, HelpCmd, CompleteCmd, BasicCmd):
 
     def error_handling(self, error, line):
         
+        # remembered so that the non-interactive entry points can report it in the exit code
+        self.last_error = error
         me_dir = ''
         if hasattr(self, 'me_dir'):
             me_dir = os.path.basename(me_dir) + ' '

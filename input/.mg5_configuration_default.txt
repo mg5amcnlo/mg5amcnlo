@@ -36,6 +36,10 @@
 #! If None: try to find g77 or gfortran on the system
 #!
 # fortran_compiler = None
+
+#! f2py executable. If None: use the f2py of the Python running MG5aMC
+#! (python -m numpy.f2py) and, if that Python has no numpy, the f2py3/f2py in the PATH
+#!
 # f2py_compiler_py2 = None
 # f2py_compiler_py3 = None 
 

@@ -323,16 +323,32 @@ def which(program):
                 return exe_file
     return None
 
-def has_f2py():
-    has_f2py = False
-    if which('f2py'):
-        has_f2py = True
-    elif which('f2py%d.%d' %(sys.version_info.major, sys.version_info.minor)):
-        has_f2py = True
-    elif which('f2py%d' %(sys.version_info.major)):
-        has_f2py = True
+def default_f2py():
+    """The f2py command to use when none is configured (f2py_compiler).
 
-    return has_f2py       
+    The modules built by f2py are imported by the running Python, so use the
+    f2py of that Python: "<sys.executable> -m numpy.f2py". The f2py executables
+    in the PATH can belong to another Python (e.g. the f2py3 of the system).
+    They are only used, as f2pyX.Y, f2pyX or f2py, if this Python has no numpy.
+    Return None if no f2py is found."""
+
+    import importlib.util
+    import shlex
+    if sys.executable:
+        spec = importlib.util.find_spec('numpy')
+        if spec and spec.origin and \
+           os.path.isdir(os.path.join(os.path.dirname(spec.origin), 'f2py')):
+            return '%s -m numpy.f2py' % shlex.quote(sys.executable)
+
+    for name in ['f2py%d.%d' % sys.version_info[:2],
+                 'f2py%d' % sys.version_info[0],
+                 'f2py']:
+        if which(name):
+            return name
+    return None
+
+def has_f2py():
+    return default_f2py() is not None
         
 #===============================================================================
 #  Activate dependencies if possible. Mainly for tests
@@ -1591,6 +1607,33 @@ def get_HEPTools_location_setter(HEPToolsDir,type):
         return "%s=%s:$%s "%(target_env_var,target_path,target_env_var)
     else:
         return ''
+
+def get_pythia8_merging_plugin(pythia8_path):
+    """The 'Init:plugins' entry ('<library>::aMCatNLOHooks') of the merging
+    hook that main164 of this Pythia8 installation loads as a plugin, as the
+    main164 of Pythia8 8.318 does, or None if its main164 does not (up to
+    Pythia8 8.317, main164 sets the hook itself) or the plugin is missing.
+    The library is given by its absolute path, since the shower does not run
+    with the Pythia8 library directory in the library search path."""
+
+    for examples in (pjoin(pythia8_path, 'share', 'Pythia8', 'examples'),
+                     pjoin(pythia8_path, 'examples')):
+        try:
+            source = open(pjoin(examples, 'main164.cc')).read()
+        except IOError:
+            continue
+        # join the adjacent string literals of the C++ source
+        source = re.sub(r'"\s*"', '', source)
+        if 'Init:plugins += {libpythia8amcatnloHooks.so::aMCatNLOHooks}' not in source:
+            return None
+        library = os.path.abspath(pjoin(pythia8_path, 'lib', 'libpythia8amcatnloHooks.so'))
+        if not os.path.isfile(library):
+            return None
+        # a path that the Pythia8 card (or MG5aMC's reading of it) would cut
+        if re.search(r'[\s,{}"!=]', library):
+            library = os.path.basename(library)
+        return '%s::aMCatNLOHooks' % library
+    return None
 
 def get_shell_type():
     """ Try and guess what shell type does the user use."""

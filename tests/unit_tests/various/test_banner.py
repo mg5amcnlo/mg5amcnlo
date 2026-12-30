@@ -16,6 +16,8 @@
 
 from __future__ import absolute_import
 import unittest
+import copy
+from unittest import mock
 import tempfile
 import madgraph.various.banner as bannermod
 import madgraph.various.misc as misc
@@ -535,10 +537,116 @@ Beams:LHEF='events_ouaf.lhe.gz'
               set([k.lower() for k in modified_PY8Card.subruns[subrunID].keys()])
         out = io.StringIO()
         modified_PY8Card.write(out,self.basic_PY8_template)
-        out.seek(0)        
+        out.seek(0)
         read_PY8Card=bannermod.PY8Card(out)
         self.assertEqual(modified_PY8Card, read_PY8Card)
 
+    def test_PY8Card_add_plugin(self):
+        """A plugin that MG5aMC adds comes once, after the plugins of the
+        user, in the part of the card that main164 reads for all subruns,
+        also in the cards of the parallel shower."""
+
+        def write(card, template, add_missing=True):
+            out = io.StringIO()
+            card.write(out, template, direct_pythia_input=True, add_missing=add_missing)
+            return out.getvalue()
+
+        def plugin_lines(text):
+            return [l for l in text.split('\n') if l.lower().startswith('init:plugins')]
+
+        plugin = '/py8/lib/libpythia8amcatnloHooks.so::aMCatNLOHooks'
+        card = bannermod.PY8Card(self.basic_PY8_template)
+        self.assertEqual(plugin_lines(write(card, self.basic_PY8_template)), [])
+
+        for user_line, entries in [
+            ('', []),
+            ('Init:plugins = {libpythia8hepmc3.so::HepMC3Hooks}',
+             ['libpythia8hepmc3.so::HepMC3Hooks']),
+            ('Init:plugins += { libX.so::X::add }', ['libX.so::X::add'])]:
+            card = bannermod.PY8Card(self.basic_PY8_template)
+            card.read(self.basic_PY8_template + user_line + '\n', setter='user')
+            card.add_plugin(plugin)
+            text = write(card, self.basic_PY8_template)
+            expected = ['Init:plugins={%s}' % ','.join(entries + [plugin + '::add'])]
+            self.assertEqual(plugin_lines(text), expected)
+            self.assertLess(text.index('Init:plugins'), text.index('Main:subrun'))
+
+            # the parallel shower writes a copy of the card, then the card of
+            # each job, from that one
+            parallel = write(copy.copy(card), self.basic_PY8_template)
+            self.assertEqual(plugin_lines(parallel), expected)
+            split_card = bannermod.PY8Card(parallel, setter='user')
+            split_card.systemSet('Main:numberOfEvents', 10, force=True)
+            self.assertEqual(plugin_lines(write(split_card, parallel, add_missing=False)),
+                             expected)
+
+        # the user already loads it
+        card = bannermod.PY8Card(self.basic_PY8_template)
+        card.read(self.basic_PY8_template +
+                  'Init:plugins += {libpythia8amcatnloHooks.so::aMCatNLOHooks}\n',
+                  setter='user')
+        card.add_plugin(plugin)
+        self.assertEqual(card.init_plugins, [])
+        self.assertEqual(plugin_lines(write(card, self.basic_PY8_template)),
+                         ['Init:plugins +={libpythia8amcatnloHooks.so::aMCatNLOHooks}'])
+
+
+class TestRivetCard(unittest.TestCase):
+    """ Test the RivetCard functionality """
+
+    def get_weight_name(self, run_opts={}, py8_opts={}, weight_name=None):
+        run_card = bannermod.RunCardLO()
+        for key, value in run_opts.items():
+            run_card[key] = value
+        py8_card = bannermod.PY8Card()
+        for key, value in py8_opts.items():
+            py8_card[key] = value
+        rivet_card = bannermod.RivetCard()
+        if weight_name is not None:
+            rivet_card['weight_name'] = weight_name
+        rivet_card.setWeightName(runcard=run_card, py8card=py8_card)
+        return rivet_card['weight_name']
+
+    def test_setWeightName(self):
+        """ check that the weight name matches the HepMC weight name written
+            by MG5aMC_PY8_interface for the central merging scale """
+
+        # no merging
+        self.assertEqual(self.get_weight_name({'ickkw': 0}), 'None')
+
+        # MLM: user-defined and automatic (1.5*xqcut) qCut
+        self.assertEqual(self.get_weight_name({'ickkw': 1},
+                                              {'JetMatching:qCut': 30.0}),
+                         'Weight_MERGING=30.000')
+        self.assertEqual(self.get_weight_name({'ickkw': 1, 'xqcut': 20.0},
+                                              {'JetMatching:qCut': -1.0}),
+                         'Weight_MERGING=30.000')
+
+        # CKKW-L: user-defined and automatic (ptlund/ktdurham) TMS
+        self.assertEqual(self.get_weight_name({'ickkw': 0, 'ptlund': 15.0},
+                                              {'Merging:TMS': 25.5}),
+                         'Weight_MERGING=25.500')
+        self.assertEqual(self.get_weight_name({'ickkw': 0, 'ptlund': 15.0},
+                                              {'Merging:TMS': -1.0}),
+                         'Weight_MERGING=15.000')
+        self.assertEqual(self.get_weight_name({'ickkw': 0, 'ktdurham': 40.0},
+                                              {'Merging:TMS': -1.0}),
+                         'Weight_MERGING=40.000')
+
+        # NLO run_card (no ktdurham/ptlund/xqcut entries): no crash
+        for ickkw in [0, 3]:
+            run_card = bannermod.RunCardNLO()
+            run_card['ickkw'] = ickkw
+            rivet_card = bannermod.RivetCard()
+            rivet_card.setWeightName(runcard=run_card,
+                                     py8card=bannermod.PY8Card())
+            self.assertEqual(rivet_card['weight_name'], 'None')
+
+        # user-defined weight name is kept
+        self.assertEqual(self.get_weight_name({'ickkw': 1},
+                                              {'JetMatching:qCut': 30.0},
+                                              weight_name='MUR=1_MUF=1'),
+                         'MUR=1_MUF=1')
 
 
 import re
@@ -1396,6 +1504,37 @@ c
                 import shutil
                 shutil.rmtree(me_dir)
 
+
+    def test_reset_simd_cleans_compiled_code(self):
+        """changing vector_size/nb_warp must remove the compiled code
+        (VECSIZE_MEMMAX is shared by Source and SubProcesses but not
+        tracked by the makefiles)"""
+
+        source_dir = tempfile.mkdtemp(prefix='mg_simd_')
+        try:
+            with open(pjoin(source_dir, 'makefile'), 'w') as fsock:
+                fsock.write('clean:\n\techo cleaned >> clean_calls\n')
+            marker = pjoin(source_dir, 'clean_calls')
+            run_card = bannermod.RunCardLO()
+            run_card.include_output_dir = source_dir
+            run_card.simd_reset_done = False
+
+            env = dict(os.environ)
+            env.pop('MAKELEVEL', None)
+            # called from make (run_card.inc rule): no clean
+            env_make = dict(env, MAKELEVEL='1')
+            with mock.patch.dict(os.environ, env_make, clear=True):
+                run_card.reset_simd(1, 16, 'vector_size')
+            self.assertFalse(os.path.exists(marker))
+
+            with mock.patch.dict(os.environ, env, clear=True):
+                run_card.reset_simd(1, 16, 'vector_size')
+                # nb_warp changed in the same write: a single clean
+                run_card.reset_simd(1, 2, 'nb_warp')
+            with open(marker) as fsock:
+                self.assertEqual(fsock.read().split(), ['cleaned'])
+        finally:
+            shutil.rmtree(source_dir)
 
 MadLoopParam = bannermod.MadLoopParam
 class TestMadLoopParam(unittest.TestCase):
