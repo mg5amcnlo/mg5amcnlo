@@ -2154,7 +2154,7 @@ class ReweightInterface(extended_cmd.Cmd):
         complex_mass = False  
         ew_scheme = None 
         has_cms = re.compile(r'''set\s+complex_mass_scheme\s*(True|T|1|true|$|;)''')
-        has_ew = re.compile(r'''set\s+EWscheme\s*(\w*)''', re.I)
+        has_ew = re.compile(r'''set\s+EWscheme\s*=?\s*(\w+)''', re.I)
         for line in self.banner.proc_card:
             if line.startswith('set'):
                 mgcmd.exec_cmd(line, printcmd=False, precmd=False, postcmd=False)
@@ -2174,7 +2174,7 @@ class ReweightInterface(extended_cmd.Cmd):
         elif data['model_name']:
             # the EW scheme of the process card belongs to the original model; a second model
             # (change model) keeps its own scheme
-            if second:
+            if second and self.second_model:
                 ew_scheme = None
             self.load_model(data['model_name'], data['mg_names'], complex_mass, ew_scheme)
             modelpath = self.model.get('modelpath')
