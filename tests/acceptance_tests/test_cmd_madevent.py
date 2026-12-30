@@ -618,9 +618,11 @@ class TestMECmdShell(unittest.TestCase):
         val1 = self.cmd_line.results.current['cross']
         err1 = self.cmd_line.results.current['error']
         
-        target = 0.02174605
-        self.assertTrue(abs(val1 - target) / err1 < 2., 'large diference between %s and %s +- %s (%s sigma)'%
-                        (target, val1, err1, abs(val1 - target) / err1))
+        # average of 12 runs: 6 iseed, with and without the seeded unweighting of PR #499
+        target, target_err = 0.021860, 0.000015
+        err = (err1**2 + target_err**2)**0.5
+        self.assertTrue(abs(val1 - target) / err < 2., 'large diference between %s and %s +- %s (%s sigma)'%
+                        (target, val1, err, abs(val1 - target) / err))
 
 
     def test_customised_madevent_via_run_card(self):
