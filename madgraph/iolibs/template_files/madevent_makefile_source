@@ -30,7 +30,7 @@ BINARIES = $(BINDIR)gen_ximprove $(BINDIR)gensudgrid $(BINDIR)combine_runs
 
 # Compile commands
 
-all: %(libraries)s
+all: %(libraries)s%(dual_libs)s
 
 # Libraries
 
@@ -41,7 +41,7 @@ $(LIBDIR)libgeneric.$(libext): $(GENERIC)
 	$(call CREATELIB, $@, $^)
 	rm -f $(alfas_to_clean) 2>/dev/null
 $(LIBDIR)libdhelas.$(libext): DHELAS
-	cd DHELAS; make; cd ..
+	cd DHELAS; make; cd ..%(dhelas_dual)s
 $(LIBDIR)libpdf.$(libext): PDF $(alfas_functions).o
 	cd PDF; make; cd ..
 ifneq (,$(filter edff chff, $(pdlabel1) $(pdlabel2)))
@@ -73,7 +73,7 @@ $(BINDIR)gensudgrid: $(GENSUDGRID) $(LIBDIR)libpdf.$(libext) $(LIBDIR)libgammaUP
 dsample.o: DiscreteSampler.o dsample.f genps.inc StringCast.o vector.inc
 pawgraph.o: vector.inc
 DiscreteSampler.o: StringCast.o
-invarients.o: invarients.f genps.inc
+invarients.o: invarients.f genps.inc to_forest.inc
 gen_ximprove.o: gen_ximprove.f run_config.inc run_card.inc 
 #combine_events.o: combine_events.f run_config.inc run_card.inc
 combine_runs.o: combine_runs.f run_config.inc run_card.inc
@@ -90,10 +90,10 @@ clean4pdf:
 	rm -f ../lib/libgammaUPC.$(libext)
 
 cleanCT:
-	cd $(CUTTOOLSDIR); make clean; cd ..
+	if [ -d "$(CUTTOOLSDIR)" ]; then $(MAKE) -C "$(CUTTOOLSDIR)" clean; fi
 
 cleanIR:
-	cd $(IREGIDIR); make clean; cd ..
+	if [ -d "$(IREGIDIR)" ]; then $(MAKE) -C "$(IREGIDIR)" clean; fi
 
 libiregi: $(LIBDIR)libiregi.a
 
@@ -107,7 +107,7 @@ treatCardsLoopNoInit:
 
 libmodel: $(LIBDIR)libmodel.$(libext)
 
-libdhelas: $(LIBDIR)libdhelas.$(libext)
+libdhelas: $(LIBDIR)libdhelas.$(libext)%(dual_libs)s
 
 $(LIBDIR)libcts.a: $(CUTTOOLSDIR)
 	cd $(CUTTOOLSDIR); make
@@ -120,18 +120,20 @@ $(LIBDIR)libiregi.a: $(IREGIDIR)
 
 cleanSource: # Clean builds: fortran in this Source
 	$(RM) *.o $(LIBRARIES) $(BINARIES)
-	cd PDF; make clean; cd ..
-	cd PDF/gammaUPC; make clean; cd ../../
-	cd DHELAS; make clean; cd ..
-	cd CERNLIB; make clean; cd ..
-	cd MODEL; make clean; cd ..
-	if [ -d RUNNING ]; then cd RUNNING; make clean; cd ..; fi
-	cd BIAS/dummy; make clean; cd ../..
-	cd BIAS/ptj_bias; make clean; cd ../..
-	if [ -d $(CUTTOOLSDIR) ]; then cd $(CUTTOOLSDIR); make clean; cd ..; fi
-	if [ -d $(IREGIDIR) ]; then cd $(IREGIDIR); make clean; cd ..; fi
+	if [ -d "PDF" ]; then $(MAKE) -C "PDF" clean; fi
+	if [ -d "PDF/gammaUPC" ]; then $(MAKE) -C "PDF/gammaUPC" clean; fi
+	if [ -d "DHELAS" ]; then $(MAKE) -C "DHELAS" clean; fi
+	if [ -d "CERNLIB" ]; then $(MAKE) -C "CERNLIB" clean; fi
+	if [ -d "MODEL" ]; then $(MAKE) -C "MODEL" clean; fi
+	if [ -d "RUNNING" ]; then $(MAKE) -C "RUNNING" clean; fi
+	if [ -d "BIAS/dummy" ]; then $(MAKE) -C "BIAS/dummy" clean; fi
+	if [ -d "BIAS/ptj_bias" ]; then $(MAKE) -C "BIAS/ptj_bias" clean; fi
+	if [ -d "$(CUTTOOLSDIR)" ]; then $(MAKE) -C "$(CUTTOOLSDIR)" clean; fi
+	if [ -d "$(IREGIDIR)" ]; then $(MAKE) -C "$(IREGIDIR)" clean; fi
 
 clean: cleanSource # Clean builds: fortran in this Source and in all P*
-	for i in `ls -d ../SubProcesses/P*`; do cd $$i; make clean; cd -; done;
+	for i in ../SubProcesses/P*; do \
+	  if [ -d "$$i" ]; then $(MAKE) -C "$$i" clean || true; fi; \
+	done
 
 %(additional_clean)s

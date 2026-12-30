@@ -45,6 +45,9 @@ c
 
       logical init_mode
       common /to_determine_zero_hel/init_mode
+
+      integer           use_cut
+      common /to_weight/use_cut
 c
 c     PARAM_CARD
 c
@@ -53,6 +56,7 @@ c
 c     c
       include 'vector.inc'
       include 'run.inc'
+      include 'ldme.inc'
       
       integer           mincfig, maxcfig
       common/to_configs/mincfig, maxcfig
@@ -123,6 +127,7 @@ c      open (unit=lun+1,file='results.dat',status='unknown',err=13)
       call setrun                !Sets up run parameters
       call setpara(param_card_name %(secondparam)s)   !Sets up couplings and masses
       include 'pmass.inc'        !Sets up particle masses
+      %(load_onia_card)s         !Sets up ldmes and masses for bound states
       call setcuts               !Sets up cuts 
       call printout              !Prints out a summary of paramaters
       call run_printout          !Prints out a summary of the run settings
@@ -193,7 +198,9 @@ c
          endif
       enddo
 c      ncall =  ncall * max(1., min(3., (nb_tchannel+1.)/2.))
-      if (nb_tchannel.gt.1) then
+c     A partial job (grid mode -2) does exactly one iteration and
+c     combine_grid.py assumes itmax=1 for its weights.
+      if (nb_tchannel.gt.1.and.use_cut.ne.-2) then
 c         itmin = itmin + 1
          itmax = itmax + 2
       endif

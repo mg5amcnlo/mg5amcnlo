@@ -117,6 +117,7 @@ class ReweightInterface(extended_cmd.Cmd):
         self.keep_ordering = False
         self.use_eventid = False
         self.inc_sudakov = False
+        self.event_path = event_path
         self.path2prefix = {} # store the f2pyprefix associated to a library 
         if event_path:
             logger.info("Extracting the banner ...")
@@ -128,6 +129,9 @@ class ReweightInterface(extended_cmd.Cmd):
         
         #all the cross-section for convenience
         self.all_cross_section = {}
+
+        #If we are using the DensityInterface
+        self.flag_density_matrix = False
             
     def do_import(self, inputfile, allow_madspin=False):
         """import the event file"""
@@ -505,18 +509,37 @@ class ReweightInterface(extended_cmd.Cmd):
             self.options['rwgt_info'] = opts['rwgt_info']
         model_line = self.banner.get('proc_card', 'full_model_line')
 
-        # TV: Load model: needed for the combine_ij function: maybe not needed everyt time??? 
-        model = self.banner.get('proc_card', 'model')
-        self.load_model( model, True, False)
 
-        if not self.has_standalone_dir:
-            out = self.setup_f2py_interface()
-            if out:
-                return
-
-        # get the mode of reweighting #LO/NLO/NLO_tree/...
-        type_rwgt = self.get_weight_names()
+        if not self.has_standalone_dir:                           
+            if self.rwgt_dir and os.path.exists(pjoin(self.rwgt_dir,'rw_me','rwgt.pkl')):
+                self.load_from_pickle()
+                if opts['rwgt_name']:
+                    self.options['rwgt_name'] = opts['rwgt_name']
+                if not self.rwgt_dir:
+                    self.me_dir = self.rwgt_dir
+                self.load_module()       # load the fortran information from the f2py module
+            elif self.multicore == 'wait':
+                i=0
+                while not os.path.exists(pjoin(self.me_dir,'rw_me','rwgt.pkl')):
+                    time.sleep(10+i)
+                    i+=5
+                if not self.rwgt_dir:
+                    self.rwgt_dir = self.me_dir
+                self.load_from_pickle(keep_name=True)
+                self.load_module()
+            else:
+                self.create_standalone_directory() 
+                self.compile()
+                self.load_module()  
+                if self.multicore == 'create':
+                    self.load_module()
+                    if not self.rwgt_dir:
+                        self.rwgt_dir = self.me_dir
+                    self.save_to_pickle()      
         
+        # get the mode of reweighting #LO/NLO/NLO_tree/...
+        type_rwgt = self.get_weight_names() 
+
         if self.rwgt_dir:
             path_me =self.rwgt_dir
         else:
@@ -572,7 +595,6 @@ class ReweightInterface(extended_cmd.Cmd):
             rw_dir = pjoin(path_me, 'rw_me_%s' % self.nb_library)
         else:
             rw_dir = pjoin(path_me, 'rw_me')
-
 
          
         start = time.time()
@@ -866,9 +888,8 @@ class ReweightInterface(extended_cmd.Cmd):
             self.mother.check_param_card(pjoin(rw_dir, 'Cards', 'param_card.dat'))
             new_card = open(pjoin(rw_dir, 'Cards', 'param_card.dat')).read()
 
-
         # Find new tag in the banner and add information if needed
-        if 'initrwgt' in self.banner and self.output_type == 'default': 
+        if 'initrwgt' in self.banner and self.output_type == 'default':
             if 'name=\'mg_reweighting\'' in self.banner['initrwgt']:
                 blockpat = re.compile(r'''<weightgroup name=\'mg_reweighting\'\s*weight_name_strategy=\'includeIdInWeightName\'>(?P<text>.*?)</weightgroup>''', re.I+re.M+re.S)
                 before, content, after = blockpat.split(self.banner['initrwgt'])
@@ -910,8 +931,10 @@ class ReweightInterface(extended_cmd.Cmd):
         s_orig = self.banner['slha']
         self.orig_param_card_text = s_orig
         s_new = new_card
-        self.new_param_card = check_param_card.ParamCard(s_new.splitlines())
-        
+        if self.flag_density_matrix: #for the density mode we don't use rw_me/Cards/param_card.dat
+            self.new_param_card = check_param_card.ParamCard(s_orig.splitlines())
+        else:
+            self.new_param_card = check_param_card.ParamCard(s_new.splitlines())
         #define tag for the run
         if self.options['rwgt_name']:
             tag = self.options['rwgt_name']
@@ -926,7 +949,7 @@ class ReweightInterface(extended_cmd.Cmd):
             old_param = check_param_card.ParamCard(s_orig.splitlines())
             new_param =  self.new_param_card
             card_diff = old_param.create_diff(new_param)
-            if card_diff == '' and not self.second_process:
+            if card_diff == '' and not self.second_process and not self.flag_density_matrix: #if we are in the density mode, the param_card are not modified, warning useless
                     logger.warning(' REWEIGHTING: original card and new card are identical.')
             try:
                 if old_param['sminputs'].get(3)- new_param['sminputs'].get(3) > 1e-3 * new_param['sminputs'].get(3):
@@ -982,8 +1005,11 @@ class ReweightInterface(extended_cmd.Cmd):
         self.banner['initrwgt'] += '\n</weightgroup>\n'
         self.banner['initrwgt'] = self.banner['initrwgt'].replace('\n\n', '\n')
 
-        logger.info('starts to compute weight for events with the following modification to the param_card:')
-        logger.info(card_diff.replace('\n','\nKEEP:'))
+        if self.flag_density_matrix:
+            logger.info('starts to compute density matrices for events with the inputs from the reweight_card:')
+        else:
+            logger.info('starts to compute weight for events with the following modification to the param_card:')
+            logger.info(card_diff.replace('\n','\nKEEP:'))
         try:
             self.run_card = banner.Banner(self.banner).charge_card('run_card')
         except Exception:
@@ -1000,7 +1026,7 @@ class ReweightInterface(extended_cmd.Cmd):
 
             with misc.chdir(pjoin(os.path.dirname(rw_dir), path)):
                 with misc.stdchannel_redirected(sys.stdout, os.devnull):                    
-                    if 'rw_me_' in path or tag == 3:
+                    if self.use_new_param_card(path, tag):
                         param_card = self.new_param_card
                     else:
                         param_card = check_param_card.ParamCard(self.orig_param_card_text)
@@ -1016,6 +1042,18 @@ class ReweightInterface(extended_cmd.Cmd):
                         if param_card[block].scale:
                             name = "mdl__%s__scale" % block.upper()
                             module.change_para(name, param_card[block].scale)
+
+                    # the $-syntax propagators veto |m-M| < bwcutoff*Gamma: use
+                    # the window the events were generated with rather than
+                    # the standalone default of 15
+                    if hasattr(module, 'set_bwcutoff') and 'mgruncard' in self.banner:
+                        try:
+                            module.set_bwcutoff(float(self.banner.get_detail('run_card', 'bwcutoff')))
+                        except Exception as error:
+                            logger.warning('bwcutoff not passed to %s: %s. The '
+                                           '$-syntax propagators keep the '
+                                           'default window of 15 widths.',
+                                           path, error)
 
                     #check for running attribute
                     update_running_info = False
@@ -1047,6 +1085,14 @@ class ReweightInterface(extended_cmd.Cmd):
         return param_card_iterator, tag_name
 
         
+    @staticmethod
+    def use_new_param_card(path, tag):
+        """True if the library is the one of the new hypothesis: either the second
+        library (tag 3) of the original process or the one of a new process/model,
+        for the tree (rw_me_<N>) and for the virtual (rw_mevirt_<N>)."""
+
+        return tag == 3 or path.startswith(('rw_me_', 'rw_mevirt_'))
+
     def do_set(self, line):
         "Not in help"
         
@@ -1132,8 +1178,12 @@ class ReweightInterface(extended_cmd.Cmd):
         if not self.inc_sudakov:
             if self.has_nlo and self.rwgt_mode != "LO":
                 if not hasattr(self,'pdf'):
-                    lhapdf = misc.import_python_lhapdf(self.mg5cmd.options['lhapdf'])
-                    self.pdf = lhapdf.mkPDF(self.banner.run_card.get_lhapdf_id())
+                    self.lpp = self.get_lpp()
+                    if any(self.lpp):
+                        lhapdf = misc.import_python_lhapdf(self.mg5cmd.options['lhapdf'])
+                        self.pdf = lhapdf.mkPDF(self.banner.run_card.get_lhapdf_id())
+                    else:
+                        self.pdf = None # no beam with PDF
                 
                 return self.calculate_nlo_weight(event)
         
@@ -1503,6 +1553,21 @@ class ReweightInterface(extended_cmd.Cmd):
         return final_weight 
 
 
+    def get_lpp(self):
+        """type of the two beams (0: no PDF)"""
+
+        return (self.banner.run_card['lpp1'], self.banner.run_card['lpp2'])
+
+    @staticmethod
+    def get_pdf_factor(pdf, lpp, pdg, bjx, muf2):
+        """PDF of the parton pdg in the beam lpp. pdf is the one of the proton."""
+
+        if lpp == 0:
+            return 1. # beam without PDF
+        elif lpp == -1 and pdg not in (21, 22):
+            pdg = -pdg # antiproton
+        return pdf.xfxQ2(pdg, bjx, muf2)/bjx
+
     def combine_wgt_local(self, scale2s, pdgs, bjxs, base_wgts, gss, qcdpowers, pdf):
 
         wgt = 0.
@@ -1510,9 +1575,8 @@ class ReweightInterface(extended_cmd.Cmd):
         for (scale2, pdg, bjx, base_wgt, gs, qcdpower) in   zip(scale2s, pdgs, bjxs, base_wgts, gss, qcdpowers):
             Q2, mur2, muf2 = scale2 #Q2 is Ellis-Sexton scale
             #misc.sprint(Q2, mur2, muf2, base_wgt, gs, qcdpower)
-            pdf1 = pdf.xfxQ2(pdg[0], bjx[0], muf2)/bjx[0]
-            pdf2 = pdf.xfxQ2(pdg[1], bjx[1], muf2)/bjx[1]
-            alphas = pdf.alphasQ2(mur2)
+            pdf1 = self.get_pdf_factor(pdf, self.lpp[0], pdg[0], bjx[0], muf2)
+            pdf2 = self.get_pdf_factor(pdf, self.lpp[1], pdg[1], bjx[1], muf2)
             tmp = base_wgt[0] + base_wgt[1] * math.log(mur2/Q2) + base_wgt[2] * math.log(muf2/Q2)
             tmp *= gs**qcdpower*pdf1*pdf2
             wgt += tmp
@@ -1575,7 +1639,9 @@ class ReweightInterface(extended_cmd.Cmd):
                     raise Exception
 
         base = os.path.basename(os.path.dirname(Pdir))
-        if base == 'rw_me':
+        if base in ['rw_me', 'rw_mevirt']:
+            # hypp_id 0: library initialised with the original card, 1: with the new card.
+            # This holds for the tree (rw_me) and for the virtual (rw_mevirt) library.
             moduletag = (base, 2+hypp_id)
         else:
             moduletag = (base, 2)
@@ -1585,7 +1651,7 @@ class ReweightInterface(extended_cmd.Cmd):
         if self.keep_ordering:
             all_p = [event.get_momenta(orig_order)]
         else:
-            all_p = event.get_all_momenta(orig_order)
+            all_p = event.get_all_momenta(orig_order, decay_chain=True)
             if len(all_p) >1:
                 if self.helicity_reweighting:
                     logger.warning("due to ordering ambiguity, we flip off helicity per helicity reweighting.")
@@ -1593,52 +1659,17 @@ class ReweightInterface(extended_cmd.Cmd):
 
         # add helicity information
         
-        hel_order = event.get_helicity(orig_order)
+        hel_order = event.get_helicity(orig_order,
+                                     decay_chain=not self.keep_ordering)
         if self.helicity_reweighting and 9 not in hel_order:
             nhel = hel_dict[tuple(hel_order)]                
 
         else:
             nhel = -1
             
-        # For 2>N pass in the center of mass frame
-        #   - required for helicity by helicity re-weighitng
-        #   - Speed-up loop computation 
-        if (hypp_id == 0 and ('frame_id' in self.banner.run_card and self.banner.run_card['frame_id'] !=6)):
-            new_event = copy.deepcopy(event)
-            pboost = FourMomenta()
-            to_inc = bin(self.banner.run_card['frame_id'])[2:]
-            to_inc.reverse()
-            nb_ext = 0
-            for p in new_event:
-                if p.status in [-1,1]:
-                    nb_ext += 1
-                    if to_inc[nb_ext]:
-                        pboost += p                    
-            new_event.boost(pboost)
-            if self.keep_ordering:
-                all_p = [new_event.get_momenta(orig_order)]
-            else:
-                all_p = new_event.get_all_momenta(orig_order)
-            if len(all_p) > 1:
-                logger.critical("due to ordering ambiguity, the boost used might not be consistent. please ensure that this is not an issue")
-        elif (hypp_id == 1 and self.boost_event):
-            if self.boost_event is not True:
-                new_event = copy.deepcopy(event)
-                new_event.boost(self.boost_event)
-                if self.keep_ordering:
-                    all_p = [new_event.get_momenta(orig_order)]
-                else:     
-                    all_p = new_event.get_all_momenta(orig_order)        
-        elif (hasattr(event[1], 'status') and event[1].status == -1) or \
-        (event[1].px == event[1].py == 0.):
-            p = all_p[0]
-            pboost = lhe_parser.FourMomentum(p[0]) + lhe_parser.FourMomentum(p[1])
-            for p in all_p:
-                for i,thisp in enumerate(p):
-                    p[i] = lhe_parser.FourMomentum(thisp).zboost(pboost).get_tuple()
-                assert p[0][1] == p[0][2] == 0 == p[1][2] == p[1][2] == 0 
+        #boosting the event
+        all_p = self.method_boost_event(event, all_p, orig_order, hypp_id)
         
-
         if self.options['identical_particle_in_prod_and_decay'] == 'crash':
             if len(all_p) > 1:
                 raise Exception("Ambiguous particle in production and decay. crash as requested by \'identical_particle_in_prod_and_decay\'")
@@ -1685,6 +1716,121 @@ class ReweightInterface(extended_cmd.Cmd):
         else:
             return me_value
 
+
+    @staticmethod
+    def boost_momenta_to_rest_frame(momenta, pboost, rest_leg=None):
+        """``momenta`` -- (E, px, py, pz) in the matrix element's leg order --
+        boosted into the rest frame of ``pboost``; the convention of
+        ``Event.boost``. ``rest_leg`` (0-based) is forced to exactly zero
+        three-momentum: HELAS picks the frame's z axis as quantisation axis
+        only for a momentum that is exactly at rest, and the boost arithmetic
+        leaves ~1e-14 (see boost_to_frame in Template/LO/SubProcesses/genps.f).
+        """
+        if pboost.mass_sqr <= 1e-10 * pboost.E ** 2:
+            # a light-like (e.g. a single massless leg) system has no rest
+            # frame: FourMomentum.boost would divide by its zero mass
+            raise madgraph.InvalidCmd(
+                "The frame asked for (me_frame / boost choice) is the rest "
+                "frame of a massless system (m^2 = %g GeV^2): it does not "
+                "exist. Select massive legs, or several legs." % pboost.mass_sqr)
+        neg = lhe_parser.FourMomentum(pboost.E, -pboost.px, -pboost.py,
+                                      -pboost.pz)
+        out = []
+        for mom in momenta:
+            new = lhe_parser.FourMomentum(mom).boost(neg)
+            out.append((new.E, new.px, new.py, new.pz))
+        if rest_leg is not None:
+            out[rest_leg] = (out[rest_leg][0], 0., 0., 0.)
+        return out
+
+    @classmethod
+    def boost_momenta_to_me_frame(cls, momenta, nb_initial, selected):
+        """madevent's ``boost_to_frame``: ``momenta`` (lab frame, matrix
+        element's leg order) in the rest frame of the legs ``selected``
+        (counted from 1), a single one exactly at rest.
+
+        madevent applies that boost to momenta that are in the partonic CM
+        frame -- genps.f builds them there and unwgt.f boosts them to the lab
+        only when it writes the event -- so the event is first taken back to
+        the rest frame of its initial state (the z boost the default frame
+        does below). Boosting to the selected legs straight from the lab is
+        not the same frame: two boosts along different directions compose to
+        a boost *and* a rotation (Wigner), and the quantisation axis of a
+        single leg at rest turns with it -- by 25 degrees already for a W of
+        pT = 100 GeV in a partonic CM at rapidity 1. Only a frame that
+        is the partonic CM itself (e.g. the whole final state) is unaffected.
+        """
+        pinit = lhe_parser.FourMomentum()
+        for i in range(nb_initial):
+            pinit += lhe_parser.FourMomentum(momenta[i])
+        cm = cls.boost_momenta_to_rest_frame(momenta, pinit)
+        pboost = lhe_parser.FourMomentum()
+        for n in selected:
+            pboost += lhe_parser.FourMomentum(cm[n - 1])
+        rest_leg = selected[0] - 1 if len(selected) == 1 else None
+        return cls.boost_momenta_to_rest_frame(cm, pboost, rest_leg)
+
+    def method_boost_event(self, event, all_p, orig_order, hypp_id):
+        # For 2>N pass in the center of mass frame
+        #   - required for helicity by helicity re-weighitng
+        #   - Speed-up loop computation 
+        
+        if ('frame_id' in self.banner.run_card and self.banner.run_card['frame_id'] !=6) \
+                and not (hypp_id == 1 and self.boost_event):
+            # frame_id = sum(2**n for n in me_frame): bit n selects leg n,
+            # counted from 1 in the *matrix element's* order -- the order all_p
+            # is already in. Walking the event's own lines instead, as this
+            # did, picks whatever particle the LHE wrote at that place; it
+            # never got that far, since it also died on FourMomenta (no such
+            # name) and on str.reverse. The momenta are boosted directly, like
+            # the zboost below, rather than re-read from a boosted copy of the
+            # event.
+            # Both matrix elements are evaluated in that frame: the weight is
+            # w_new/w_orig, and a ratio of two helicity-dependent matrix
+            # elements taken in two frames means nothing (this used to be
+            # restricted to hypp_id == 0, leaving the new one in the partonic
+            # CM). A boost set explicitly for the new one ('change boost')
+            # still takes precedence.
+            frame_id = int(self.banner.run_card['frame_id'])
+            selected = [n for n in range(1, len(all_p[0]) + 1)
+                        if frame_id >> n & 1]
+            if selected:
+                # each assignment of the identical particles is its own guess
+                # of which particle is leg n: its frame is built from its own legs
+                return [self.boost_momenta_to_me_frame(p, len(orig_order[0]),
+                                                       selected)
+                        for p in all_p]
+            # no leg selected (e.g. me_frame = [0]): madevent's boost_to_frame
+            # then boosts by a null vector, i.e. stays in the partonic CM --
+            # the default frame below, not the lab
+
+        if (hypp_id == 1 and self.boost_event):
+            if self.boost_event is not True:
+                new_event = copy.deepcopy(event)
+                new_event.boost(self.boost_event)
+                if self.keep_ordering:
+                    new_all_p = [new_event.get_momenta(orig_order)]
+                else:     
+                    new_all_p = new_event.get_all_momenta(orig_order, decay_chain=True)
+
+                return new_all_p
+            return all_p #if we arrive here, we should return the input no ?
+
+        elif (hasattr(event[1], 'status') and event[1].status == -1) or \
+        (event[1].px == event[1].py == 0.):
+            p = all_p[0]
+            pboost = lhe_parser.FourMomentum(p[0]) + lhe_parser.FourMomentum(p[1])
+            for p in all_p:
+                for i,thisp in enumerate(p):
+                    p[i] = lhe_parser.FourMomentum(thisp).zboost(pboost).get_tuple()
+                assert p[0][1] == p[0][2] == 0 == p[1][2] == p[1][2] == 0 
+            
+            return all_p
+        
+        else:
+            return all_p
+
+
     def terminate_fortran_executables(self, new_card_only=False):
         """routine to terminate all fortran executables"""
 
@@ -1709,18 +1855,23 @@ class ReweightInterface(extended_cmd.Cmd):
                     
         if not self.multicore == 'create':
             # No print of results for the multicore mode for the one printed on screen
-            if 'orig' not in self.all_cross_section:
-                logger.info('Original cross-section: %s +- %s pb' % (cross, error))
-            else: 
-                logger.info('Original cross-section: %s +- %s pb (cross-section from sum of weights: %s)' % (cross, error, self.all_cross_section['orig'][0]))
-            logger.info('Computed cross-section:')
-            keys = list(self.all_cross_section.keys())
-            keys.sort(key=lambda x: str(x))
-            for key in keys:
-                if key == 'orig':
-                    continue
-                logger.info('%s : %s +- %s pb' % (key[0] if not key[1] else '%s%s' % key,
-                    self.all_cross_section[key][0],self.all_cross_section[key][1] ))  
+            if self.flag_density_matrix:
+                import madgraph.various.Density_functions as dens
+                logger.info("Cross-section: %s +- %s pb" % (cross, error))
+            else:
+                if 'orig' not in self.all_cross_section:
+                    logger.info('Original cross-section: %s +- %s pb' % (cross, error))
+                else: 
+                    logger.info('Original cross-section: %s +- %s pb (cross-section from sum of weights: %s)' % (cross, error, self.all_cross_section['orig'][0]))
+                logger.info('Computed cross-section:')
+                keys = list(self.all_cross_section.keys())
+                keys.sort(key=lambda x: str(x))
+                for key in keys:
+                    if key == 'orig':
+                        continue
+                    logger.info('%s : %s +- %s pb' % (key[0] if not key[1] else '%s%s' % key,
+                        self.all_cross_section[key][0],self.all_cross_section[key][1] ))  
+
         self.terminate_fortran_executables()
 
         if self.rwgt_dir and self.multicore == False:
@@ -1799,7 +1950,7 @@ class ReweightInterface(extended_cmd.Cmd):
         commandline = 'output %s %s --prefix=int --prefixf2py=%s' % (self.sa_class, pjoin(path_me,data['paths'][0]), self.nb_rw)
         self.path2prefix[pjoin(path_me,data['paths'][0])] = self.nb_rw
         self.nb_rw += 1
-        commandline = 'output %s %s --prefix=int' % (self.sa_class, pjoin(path_me,data['paths'][0]))
+        commandline = 'output %s %s --prefix=int --density=1' % (self.sa_class, pjoin(path_me,data['paths'][0]))
         if self.inc_sudakov:
             # in this case, the sudakov output format has to be changed
             commandline = 'output ewsudakovsa %s --prefix=int' % pjoin(path_me,data['paths'][0])
@@ -1919,8 +2070,9 @@ class ReweightInterface(extended_cmd.Cmd):
             raise Exception("NLO reweighting requires LHAPDF to work correctly")
 
         # Download LHAPDF SET
-        common_run_interface.CommonRunCmd.install_lhapdf_pdfset_static(\
-            mgcmd.options['lhapdf'], None, self.banner.run_card.get_lhapdf_id())
+        if any(self.get_lpp()):
+            common_run_interface.CommonRunCmd.install_lhapdf_pdfset_static(\
+                mgcmd.options['lhapdf'], None, self.banner.run_card.get_lhapdf_id())
         
         # now store the id information             
         if False:
@@ -1957,11 +2109,7 @@ class ReweightInterface(extended_cmd.Cmd):
 
                     data['id2path'][(tag,'V')] = [order, Pdir, hel_dict]
 
-
-    @misc.mute_logger()
-    def create_standalone_directory(self, second=False):
-        """generate the various directory for the weight evaluation"""
-                
+    def load_interface_model(self, second=False):
         data={}
         if not second:
             data['paths'] = ['rw_me', 'rw_mevirt']
@@ -1976,7 +2124,7 @@ class ReweightInterface(extended_cmd.Cmd):
             data['processes'] = [line[9:].strip() for line in self.banner.proc_card
                     if line.startswith('generate')]
             data['processes'] += [' '.join(line.split()[2:]) for line in self.banner.proc_card
-                      if re.search(r'^\s*add\s+process', line)]  
+                        if re.search(r'^\s*add\s+process', line)]  
             #object_collector
             #self.id_to_path = {}
             #data['id2path'] = self.id_to_path
@@ -2000,7 +2148,13 @@ class ReweightInterface(extended_cmd.Cmd):
                 else:
                     data['model_name'] = self.second_model
             else:
-                data['model_name'] = None
+                # The 'set' and 'define' lines of the proc_card are executed
+                # again below: 'set gauge unitary' unloads a model supporting
+                # only the Feynman gauge (e.g. loop_qcd_qed_sm*) and 'define'
+                # then imports sm. Reload the original model explicitly.
+                info = self.banner.get('proc_card', 'full_model_line')
+                data['mg_names'] = '-modelname' not in info
+                data['model_name'] = self.banner.get('proc_card', 'model')
             #processes
             if self.second_process:
                 data['processes'] = self.second_process
@@ -2008,8 +2162,8 @@ class ReweightInterface(extended_cmd.Cmd):
                 data['processes'] = [line[9:].strip() for line in self.banner.proc_card
                                 if line.startswith('generate')]
                 data['processes'] += [' '.join(line.split()[2:]) 
-                                      for line in self.banner.proc_card
-                                      if re.search(r'^\s*add\s+process', line)]
+                                        for line in self.banner.proc_card
+                                        if re.search(r'^\s*add\s+process', line)]
             #object_collector
             #self.id_to_path_second = {}   
             #data['id2path'] = self.id_to_path_second 
@@ -2032,24 +2186,35 @@ class ReweightInterface(extended_cmd.Cmd):
 
         # 1. prepare the interface----------------------------------------------
         mgcmd = self.mg5cmd
-        complex_mass = False   
+        complex_mass = False  
+        ew_scheme = None 
         has_cms = re.compile(r'''set\s+complex_mass_scheme\s*(True|T|1|true|$|;)''')
+        has_ew = re.compile(r'''set\s+EWscheme\s*=?\s*(\w+)''', re.I)
         for line in self.banner.proc_card:
             if line.startswith('set'):
                 mgcmd.exec_cmd(line, printcmd=False, precmd=False, postcmd=False)
                 if has_cms.search(line):
                     complex_mass = True
+                if has_ew.search(line):
+                    ew_scheme = has_ew.search(line).group(1)
             elif line.startswith('define'):
                 try:
                     mgcmd.exec_cmd(line, printcmd=False, precmd=False, postcmd=False)
                 except madgraph.InvalidCmd:
                     pass 
                         
+        if self.keep_tchannel_width(self.banner):
+            mgcmd.options['zerowidth_tchannel'] = False
+
         # 1. Load model---------------------------------------------------------  
         if  not data['model_name'] and not second:
             raise self.InvalidCmd('Only UFO model can be loaded in this module.')
         elif data['model_name']:
-            self.load_model(data['model_name'], data['mg_names'], complex_mass)
+            # the EW scheme of the process card belongs to the original model; a second model
+            # (change model) keeps its own scheme
+            if second and self.second_model:
+                ew_scheme = None
+            self.load_model(data['model_name'], data['mg_names'], complex_mass, ew_scheme)
             modelpath = self.model.get('modelpath')
             if os.path.basename(modelpath) != mgcmd._curr_model['name']:
                 name, restrict = mgcmd._curr_model['name'].rsplit('-',1)
@@ -2060,6 +2225,11 @@ class ReweightInterface(extended_cmd.Cmd):
             if not data['mg_names']:
                 commandline += ' -modelname '
             mgcmd.exec_cmd(commandline)
+            # `import model` restores the default EW scheme of the model, and the `set EWscheme`
+            # of the process card above ran before the model was loaded. Apply it again, so
+            # that the reweight matrix elements are built in the scheme of the generation.
+            if ew_scheme:
+                mgcmd.exec_cmd('set EWscheme %s' % ew_scheme, printcmd=False, precmd=False, postcmd=False)
             
             #multiparticles
             for name, content in self.banner.get('proc_card', 'multiparticles'):
@@ -2067,6 +2237,26 @@ class ReweightInterface(extended_cmd.Cmd):
                     mgcmd.exec_cmd("define %s = %s" % (name, content))
                 except madgraph.InvalidCmd:
                     pass
+        return path_me, data, mgcmd
+
+    @staticmethod
+    def keep_tchannel_width(event_banner):
+        """True if the sample was generated with finite t-channel widths:
+        only madevent (since 2.8.0) sets them to zero (zerowidth_tchannel),
+        aMC@NLO keeps them. The version is in the header of the proc_card."""
+
+        if 'mgruncard' in event_banner and \
+               isinstance(event_banner.get('run_card'), banner.RunCardNLO):
+            return True
+        version = re.search(r'VERSION\s+(\d+)\.(\d+)', event_banner['mg5proccard'])
+        return bool(version) and \
+                         (int(version.group(1)), int(version.group(2))) < (2, 8)
+
+    @misc.mute_logger()
+    def create_standalone_directory(self, second=False):
+        """generate the various directory for the weight evaluation"""
+    ############################## def load_interface            
+        path_me, data, mgcmd = self.load_interface_model(second)
         if  second and 'tree_path' in self.dedicated_path:
             files.ln(self.dedicated_path['tree_path'], path_me,name=data['paths'][0])
             if 'virtual_path' in self.dedicated_path:
@@ -2115,8 +2305,9 @@ class ReweightInterface(extended_cmd.Cmd):
                 raise Exception("NLO_tree reweighting requires LHAPDF to work correctly")
             
             # Download LHAPDF SET
-            common_run_interface.CommonRunCmd.install_lhapdf_pdfset_static(\
-                mgcmd.options['lhapdf'], None, self.banner.run_card.get_lhapdf_id())
+            if any(self.get_lpp()):
+                common_run_interface.CommonRunCmd.install_lhapdf_pdfset_static(\
+                    mgcmd.options['lhapdf'], None, self.banner.run_card.get_lhapdf_id())
             
                 
             
@@ -2200,18 +2391,22 @@ class ReweightInterface(extended_cmd.Cmd):
             nb_core = self.mother.options['nb_core'] if self.mother.options['run_mode'] !=0 else 1
         else:
             nb_core = 1
+        # rw_me and rw_me_<N> are loaded in the same process: their shared
+        # library (liball<PROCNAME>_<MENUM>me) needs a distinct name, otherwise
+        # the loader gives the first library to the second f2py module.
+        procname = 'PROCNAME=_%s' % os.path.basename(os.path.dirname(Sdir))
         os.environ['MENUM'] = '2'
         try: 
-            misc.compile(['all_matrix2py.so'], cwd=Sdir, nb_core=nb_core)
+            misc.compile([procname, 'all_matrix2py.so'], cwd=Sdir, nb_core=nb_core)
         except Exception as e:
-            misc.compile(['all_matrix2py.so'], cwd=Sdir, nb_core=1)
+            misc.compile([procname, 'all_matrix2py.so'], cwd=Sdir, nb_core=1)
 
         if not (self.second_model or self.second_process or self.dedicated_path):
             os.environ['MENUM'] = '3'
             try:
-                misc.compile(['all_matrix3py.so'], cwd=Sdir, nb_core=nb_core)
+                misc.compile([procname, 'all_matrix3py.so'], cwd=Sdir, nb_core=nb_core)
             except Exception as e:
-                misc.compile(['all_matrix3py.so'], cwd=Sdir, nb_core=1)
+                misc.compile([procname, 'all_matrix3py.so'], cwd=Sdir, nb_core=1)
                 
 
     def load_module(self, metag=1):
@@ -2367,7 +2562,7 @@ class ReweightInterface(extended_cmd.Cmd):
                 data[tag] = order, pdir, hel
              
              
-    def load_model(self, name, use_mg_default, complex_mass=False):
+    def load_model(self, name, use_mg_default, complex_mass=False, ew_scheme=None):
         """load the model"""
         
         loop = False
@@ -2384,6 +2579,8 @@ class ReweightInterface(extended_cmd.Cmd):
         
         self.model = base_model
         self.mg5cmd._curr_model = self.model
+        if ew_scheme:
+            self.model.change_electroweak_mode(ew_scheme)
         self.mg5cmd.process_model()
         
 
@@ -2481,3 +2678,790 @@ class ReweightInterface(extended_cmd.Cmd):
 
 
         
+class DensityInterface(ReweightInterface):
+    """Basic interface for computing density matrix"""
+
+    def __init__(self, *args, **opts):
+        """init the class"""
+
+        logger.info('Using density mode for reweighting')
+        
+        self.flag_particle_in_density_matrix = False
+
+        self.helicity_direction = [[0], '', []] #pid of the particle chosen as reference for the helicity frame
+        self.particle_in_density_matrix = None #pid of the particles selected for the study
+        self.momenta_boost = [[0], '', []] #pid of the particles in whose center of mass frame the system will be boosted
+        self.allowed_helicities = [0] #basis of helicities
+        self.axis_referential = [0]
+        self.symmetrise_initial_state = False
+        self.matrix_normalisation = True
+        self.spins = None 
+        self.number_changing_helicities = None
+        self.number_combinations = None
+        self.new_param_card = False #Needed to not call ask_edit_card_static
+        self.average_rho = 0
+        self.total_wgt = 0
+        self.nevents = 0
+        
+        ReweightInterface.__init__(self, *args, **opts)
+        self.flag_density_matrix = True
+        self.has_run = False
+
+        #This block imports the model, because I need it before do_launch() starts
+        mgcmd = self.mg5cmd
+        complex_mass = False   
+        has_cms = re.compile(r'''set\s+complex_mass_scheme\s*(True|T|1|true|$|;)''')
+        for line in self.banner.proc_card:
+            if line.startswith('set'):
+                mgcmd.exec_cmd(line, printcmd=False, precmd=False, postcmd=False)
+                if has_cms.search(line):
+                    complex_mass = True
+        data = {}
+        data['model_name'] = self.banner.get('proc_card', 'model')
+
+        info = self.banner.get('proc_card', 'full_model_line')
+        if '-modelname' in info:
+            data['mg_names'] = False
+        else:
+            data['mg_names'] = True
+        super().load_model(data['model_name'], data['mg_names'], complex_mass)
+
+
+    def do_change(self, line):
+        """Method called to read the reweight card, redirects to the correct do_change_ method"""
+        keyword = line.split()[0]
+
+        if hasattr(self, 'do_change_%s' % keyword):
+            return getattr(self, 'do_change_%s' % keyword)(line.split()[1:])
+        
+        return super().do_change(line)
+        
+
+    def find_arrays(self, input_text):
+        pattern = re.compile(r"\[[^\]]*\]", re.IGNORECASE)
+        return pattern.findall(input_text)
+
+    def find_observable(self, input_text): #we accepect input as "observable" or "observable_name"
+        # pattern = re.compile(r"lambda p: p\.[A-Za-z0-9]+", re.IGNORECASE)
+        # output = pattern.findall(input_text)
+        # if output == []:
+        pattern = re.compile(r"[A-Za-z]+", re.IGNORECASE)
+        output = pattern.findall(input_text)
+        if len(output) > 1:
+            pattern = re.compile(r"[A-Za-z]+_[A-Za-z]+", re.IGNORECASE)
+            output = pattern.findall(input_text)
+        return pattern.findall(input_text)
+
+    def do_change_helicity_direction(self, line):
+        """Change the reference particle for the helicity frame, returns a list of pdg-codes.
+        The structure accepted is change helicitty_direction [list of pdg-codes] observable [order of observable values]
+        """
+        
+        pdg_codes = []
+        lambda_function = ''
+        order_particles = []
+        reconstructed_line = ''
+
+        for i in range(len(line)): #we reconstruct the line to use regex on the line
+            reconstructed_line += str(line[i]) + ' '
+
+        observable = self.find_observable(reconstructed_line)
+        Arrays = self.find_arrays(reconstructed_line)
+
+        for i in range(len(Arrays)):
+            Arrays[i]  = [int(y) for y in Arrays[i].strip("[]").split(',') if y.strip()]
+        
+        pdg_codes = Arrays[0]
+        if len(Arrays) > 1:
+            order_particles = Arrays[1]
+        else:
+            order_particles = []
+        if len(observable) > 0:
+            lambda_function = observable[0]
+        else:
+            lambda_function = ''
+
+        #check if the number of ordering parameters is the same as the number of particles selected
+        if lambda_function == '' and len(order_particles) > 0:
+            logger.error("An order option is given when no observable is selected (helicity referential direction option), the order can not be computed. Please ensure to select an observable among the one defined in the class lhe_parser.FourMomentum")
+        if len(order_particles) > 0 and len(order_particles) != len(pdg_codes):
+            logger.error("The number of ordering parameters is not the same as the number of particles selected for the helicity referential direction. Please ensure you give the same number of parameters")
+
+        # We don't check what values are put in the arrays, if it is not correct, it will return an error later.
+
+        self.helicity_direction = (pdg_codes, lambda_function, order_particles)
+
+
+    def do_change_boost_choice(self, line):
+        """change the momenta reference for the boost, returns a list of pdg-codes"""
+        
+        pdg_codes = []
+        lambda_function = ''
+        order_particles = []
+        reconstructed_line = ''
+
+        for i in range(len(line)): #we reconstruct the line to use regex on the line
+            reconstructed_line += str(line[i]) + ' '
+
+        observable = self.find_observable(reconstructed_line)
+        Arrays = self.find_arrays(reconstructed_line)
+        for i in range(len(Arrays)):
+            Arrays[i]  = [int(y) for y in Arrays[i].strip("[]").split(',') if y.strip()]
+        
+        pdg_codes = Arrays[0]
+        if len(Arrays) > 1:
+            order_particles = Arrays[1]
+        else:
+            order_particles = []
+        if len(observable) > 0:
+            lambda_function = observable[0]
+        else:
+            lambda_function = ''
+
+        #check if the number of ordering parameters is the same as the number of particles selected
+        if lambda_function == '' and len(order_particles) > 0:
+            logger.error("An order option is given when no observable is selected (boost option), the order can not be computed. Please ensure to select an observable among the one defined in the class lhe_parser.FourMomentum")
+        if len(order_particles) > 0 and len(order_particles) != len(pdg_codes): #The code should work even if the two length are different but it is more clear like that for the user too
+            logger.error("The number of ordering parameters is not the same as the number of particles selected for the boost. Please ensure you give the same number of parameters")
+
+        # We don't check what values are put in the arrays, if it is not correct, it will return an error later.
+        
+        self.momenta_boost = (pdg_codes, lambda_function, order_particles)
+
+
+
+    def do_change_order_helicities(self, line):
+        """Change the order of the basis of helicities. It accepts inputs for density matrices full and partial"""
+
+        if len(line) == 1 and line[0] == '[0]': # if order_helicitites [0], we take the default value
+            return
+        
+        for i in range(len(line)):
+            aux = line[i].strip("[],()")
+            if aux != 'None':
+                line[i] = int(aux)
+            else:
+                return #if "change order_helicities None" is the option, we do not change the default value 
+
+        #Let the user enter the allowed_helicities in the complex form ie. [+1, +1, +1, -1, -1, +1, -1, -1] for 2 qubits for instance
+        if len(line) == self.number_changing_helicities * self.number_combinations:
+            self.allowed_helicities = line
+        else: #this part deals with input of the form [basis for particle1] [basis for particle2] 
+            cutted_line = []
+            counter = 0
+            for i in range(len(self.spins)):
+                cutted_line.append(line[counter: counter + self.spins[i]])
+                counter += self.spins[i]
+            
+            allowed_hel = []
+            for i in range(len(cutted_line[0])):
+                for j in range(len(cutted_line[1])):
+                    allowed_hel.append(cutted_line[0][i])
+                    allowed_hel.append(cutted_line[1][j])
+                self.allowed_helicities = allowed_hel
+    
+    def do_change_symmetrise_initial_state(self, line):
+        """
+        Chooses whether the initial state should be symmetrised according to 2307.09675. For each event the production matrix calculated is
+        R = R(theta) + R(theta + pi)
+        """
+        for i in range(len(line)): 
+            line[i] = line[i].strip("[],()") 
+        if line[0] == 'True':
+            self.symmetrise_initial_state = True
+        elif line[0] == 'False':
+            self.symmetrise_initial_state = False
+        else:
+            logger.warning('Option symmetrise_initial_state not understood, set it to False. Please use the syntax: change symmetrise_initial_state True if you want to enable it.')
+            self.symmetrise_initial_state = False
+        
+
+    def do_change_axis_referential(self, line):
+        """
+        Choses a particle in the initial state that is used as referential to define the production angle theta
+        It can be useful for non-symetric initial states like u u~.
+        It does accept only one pdg-code
+        """
+        for i in range(len(line)):
+            aux = line[i].strip("[],()")
+            if aux != 'None':
+                line[i] = int(aux)
+            else:
+                return #if "change axis_referential None" is the option, we do not change the default value 
+        self.axis_referential = line
+    
+    def do_change_matrix_normalisation(self,line):
+        """
+        Choses if the production matrix should be normalised by its trace or not.
+        Default = True
+        """
+        for i in range(len(line)): 
+            line[i] = line[i].strip("[],()") 
+        if line[0] == 'True':
+            self.matrix_normalisation = True
+        elif line[0] == 'False':
+            self.matrix_normalisation = False
+        else:
+            logger.warning('Option matrix_normalisation not understood, set it to True. Please use the syntax: change matrix_normalisation True if you want to enable it.')
+            self.matrix_normalisation = False
+
+
+    def do_change_particle_in_density_matrix(self, line):
+        """change the particle in the density matrix, calculates the number of particles changes,
+           their spins and the number of combinations"""
+        import itertools
+
+        pdg_codes = []
+        lambda_function = ''
+        order_particles = []
+        reconstructed_line = ''
+
+        for i in range(len(line)): #we reconstruct the line to use regex on the line
+            reconstructed_line += str(line[i]) + ' '
+
+        observable = self.find_observable(reconstructed_line)
+        Arrays = self.find_arrays(reconstructed_line)
+        for i in range(len(Arrays)):
+            Arrays[i]  = [int(y) for y in Arrays[i].strip("[]").split(',') if y.strip()]
+        
+        pdg_codes = Arrays[0]
+        if len(Arrays) > 1:
+            order_particles = Arrays[1]
+        else:
+            order_particles = []
+        if len(observable) > 0:
+            lambda_function = observable[0]
+        else:
+            lambda_function = ''
+
+        #check if the number of ordering parameters is the same as the number of particles selected
+        if lambda_function == '' and len(order_particles) > 0:
+            logger.error("An order option is given when no observable is selected (particle in density matrix option), the order can not be computed. Please ensure to select an observable among the one defined in the class lhe_parser.FourMomentum")
+        if len(order_particles) > 0 and len(order_particles) != len(pdg_codes):
+            logger.error("The number of ordering parameters is not the same as the number of particles selected for the particles in density matrix. Please ensure you give the same number of parameters")
+
+        # We don't check what values are put in the arrays, if it is not correct, it will return an error later.
+
+        self.particle_in_density_matrix = (pdg_codes, lambda_function, order_particles) 
+
+        self.number_changing_helicities = len(pdg_codes)
+
+        particles = self.model['particles']
+
+        self.spins = [] #list of spins degrees of freedom for each particle studied
+        for particle_id in pdg_codes: #list on the pdg-code of the particles that we study
+            for n_particles_model in range(len(particles)):
+                if particles[n_particles_model]['pdg_code'] == particle_id or particles[n_particles_model]['pdg_code'] == -particle_id:
+                    if particles[n_particles_model]['spin'] == 3 and particles[n_particles_model]['mass'] == 'ZERO': #if the particle is a massless boson, we set the spin d.o.f. to 2. Can it be problemtaic for some gauges ?
+                        self.spins.append(particles[n_particles_model]['spin'] - 1)
+                    else: #if the boson has a mass, we keep the 3 spin d.o.f.
+                        self.spins.append(particles[n_particles_model]['spin'])
+
+        #Calculation of the number of helicity combinations
+        n_comb = 1
+        for i in range(len(self.spins)):
+            n_comb *= self.spins[i]
+        self.number_combinations = n_comb
+
+        #if the user didn't use the option or if it has not been read yet, fill it automatically here
+        if self.allowed_helicities == None or self.allowed_helicities == [0]:
+            base = {"2": [1, -1], "3": [1, 0, -1]} #if you want to have particles with higher spin, you need to add it here
+            list_base = []
+            for spin in self.spins:
+                list_base.append(base[str(spin)])
+                        
+            new_combination = list_base[0]
+            for i in range(1, len(list_base)):
+                new_combination = list(itertools.product(new_combination, list_base[i]))
+            aux = str(new_combination)
+            new_combination_corrected = aux[1:-1].replace("(", "").replace(")", "").split(",")
+            self.allowed_helicities = [int(elem) for elem in new_combination_corrected]
+
+        # the default values for allowed_helicities are:
+        # [+1, +1, +1, -1, -1, +1, -1, -1]
+        # [+1, +1, +1, 0, +1, -1, 0, +1, 0, 0, 0, -1, -1, +1, -1, 0, -1, -1]
+        # ....
+
+        self.flag_particle_in_density_matrix = True
+
+
+    def do_quit(self, line):
+        """exit the reweighting module"""
+        if self.has_run:
+            return super().do_quit(line)
+        
+        if self.particle_in_density_matrix == None:
+            logger.error("You have not chosen which particle to put in the density matrix, the density matrix computation can not be done. The command to specify the particles to take is 'change particle_in_density_matrix'.")
+
+        logger.info("helicity_direction = \t" + str(self.helicity_direction))
+        logger.info("particle_in_density_matrix = \t" + str(self.particle_in_density_matrix))
+        logger.info("momenta_boost = \t" + str(self.momenta_boost))
+        logger.info("allowed_helicities = \t" + str(self.allowed_helicities))
+        logger.info("spins = \t" + str(self.spins))
+        logger.info("number_changing_helicities = \t" + str(self.number_changing_helicities))
+        logger.info("number_combinations = \t" + str(self.number_combinations))
+        logger.info("axis_referential = \t" + str(self.axis_referential))
+        logger.info("symmetrise_initial_state = \t" + str(self.symmetrise_initial_state))
+        logger.info("matrix_normalisation = \t" + str(self.matrix_normalisation))
+
+        if self.flag_particle_in_density_matrix == False:
+            logger.error("Error: the reweight_card contains no option for the density mode")
+
+        self.has_run = True
+        self.run_cmd('launch --keep_card') #calls the function do_launch()
+
+
+
+    def launch_actual_reweighting(self, param_card_iterator, 
+                                              tag_name,
+                                              type_rwgt,
+                                              path_me):
+        """
+            This method overwrites the one in the parent class ReweightInterface when we want to do density matrix computation.
+            It launches the computation of the density matrix for each event and computes the average density matrix.
+        """
+       
+        import madgraph.various.Density_functions as dens
+         
+        start = time.time()
+        # initialize the collector for the various re-weighting
+        cross, ratio, ratio_square,error = {},{},{}, {}
+        for name in type_rwgt + ['orig']:
+            cross[name], error[name] = 0.,0.
+            ratio[name],ratio_square[name] = 0., 0.# to compute the variance and associate error
+        
+        self.banner['MGDensity'] = 'helicity_direction = ' + str(self.helicity_direction) + '\n' + \
+                                    'particle_in_density_matrix = ' + str(self.particle_in_density_matrix) + '\n' + \
+                                    'momenta_boost = ' + str(self.momenta_boost) + '\n' + \
+                                    'allowed_helicities = ' + str(self.allowed_helicities) + '\n' + \
+                                    'number_changing_helicities = ' + str(self.number_changing_helicities) + '\n' + \
+                                    'number_combinations = ' + str(self.number_combinations) + '\n' + \
+                                    'axis_referential = ' + str(self.axis_referential) + '\n' + \
+                                    'symmetrise_initial_state = ' + str(self.symmetrise_initial_state) + '\n' + \
+                                    'matrix_normalisation = ' + str(self.matrix_normalisation)
+        self.banner.pop('initrwgt') #we remove the reweight header because it does not correspond to the operations done
+        output = open( self.lhe_input.path +'rw', 'w')
+        #write the banner to the output file
+        self.banner.write(output, close_tag=False)
+            
+        if self.lhe_input.closed:
+            self.lhe_input = lhe_parser.EventFile(self.lhe_input.name)
+
+        self.lhe_input.seek(0)
+        count_errors = 0
+        for event_nb,event in enumerate(self.lhe_input):
+            #control logger
+            if (event_nb % max(int(10**int(math.log10(float(event_nb)+1))),10)==0): 
+                    running_time = misc.format_timer(time.time()-start)
+                    logger.info('Event nb %s %s' % (event_nb, running_time))
+            if (event_nb==10001): logger.info('reducing number of print status. Next status update in 10000 events')
+            if (event_nb==100001): logger.info('reducing number of print status. Next status update in 100000 events')
+            
+            weight = self.calculate_weight(event)
+            rho_temp = dens.DensityMatrixObservables(weight['orig'])
+
+            if self.matrix_normalisation:
+                event.density = rho_temp.get_rho_normalised().tolist()
+                self.average_rho += rho_temp.get_rho_normalised() * event.wgt # weighted sum of the density matrices for the total density matrix
+                self.total_wgt += event.wgt
+            else:
+                event.density = weight['orig']
+                self.average_rho += rho_temp.density_array() # direct sum of non-normalised density matrices
+                self.nevents +=1
+
+            output.write(str(event))
+                
+        running_time = misc.format_timer(time.time()-start)
+        logger.info('All event done  (nb_event: %s) %s' % (event_nb+1, running_time))     
+        
+        # Compute the average density matrix on write it on a .txt file
+        rho_avg = [0 for i in range(len(self.average_rho))]
+        if self.matrix_normalisation:
+            for i in range(len(rho_avg)):
+                rho_avg[i] = self.average_rho[i] / self.total_wgt
+        else:
+            for i in range(len(rho_avg)):
+                rho_avg[i] = self.average_rho[i] / self.nevents
+
+        rho_avg_instance = dens.DensityMatrixObservables(rho_avg)
+        rho_avg_square = rho_avg_instance.square_matrix()
+
+        logger.info("Average density matrix:")
+        for i in range(len(rho_avg_square)):
+            print("\t",list(rho_avg_square[i]))
+        file_density = open(pjoin(os.path.dirname(self.event_path), f"Average_density_matrix_{os.path.basename(self.lhe_input.name)[:-4]}.txt"), 'w')
+        file_density.write(f'Average density matrix of LHE file {os.path.basename(self.lhe_input.name)[:-4]}:\n')
+        for i in range(len(rho_avg_square)):
+                file_density.write('\t' + str(list(rho_avg_square[i])) + '\n')
+        file_density.close()
+
+
+        if self.output_type == "default":
+            output.write('</LesHouchesEvents>\n')
+            output.close()
+        else:
+            for key in output:
+                output[key].write('</LesHouchesEvents>\n')
+                output[key].close()
+                if self.systematics and len(output) ==1:
+                    try:
+                        logger.info('running systematics computation')
+                        import madgraph.various.systematics as syst
+                        
+                        if not isinstance(self.systematics, bool):
+                            args = [output[key].name, output[key].name] + self.systematics
+                        else:
+                            args = [output[key].name, output[key].name]
+                        if self.mother and self.mother.options['lhapdf']:
+                            args.append('--lhapdf_config=%s' % self.mother.options['lhapdf'])
+                        syst.call_systematics(args, result=open('rwg_syst_%s.result' % key[0],'w'),
+                                            log=logger.info)
+                    except Exception:
+                        logger.error('fail to add systematics')
+                        raise
+
+        self.lhe_input.close()
+        
+
+        if not self.mother:
+            name, ext = self.lhe_input.name.rsplit('.',1)
+            target = '%s_out.%s' % (name, ext)            
+        elif self.output_type != "default" :
+            target = pjoin(self.mother.me_dir, 'Events', run_name, 'events.lhe')
+        else:
+            target = self.lhe_input.name
+        
+        if self.output_type == "default":
+            files.mv(output.name, target)
+            logger.info('Event %s have now the additional weight' % self.lhe_input.name)
+        else:
+            raise ValueError("Only the 'default' output_type is available for the density mode.")
+        
+
+        self.terminate_fortran_executables(new_card_only=True)
+
+        #store result
+        for name in cross:
+            if name == 'orig':
+                self.all_cross_section[name] = (cross[name], error[name])
+            else:
+                self.all_cross_section[(tag_name,name)] = (cross[name], error[name])
+
+
+    def calculate_matrix_element(self, event, hypp_id, scale2=0):
+        """ This method overwrites the method of the same name in the class ReweightInterface.
+            It computes the production matrix R given the user's inputs.
+            Output: new_value (the production matrix R for a single event)
+        """
+        import madgraph.various.Density_functions as dens
+
+        tag, order = event.get_tag_and_order()
+        if self.keep_ordering:
+            old_tag = tuple(tag)
+            tag = (tag[0], tuple(order[1])) 
+        
+        try:
+            orig_order, Pdir, hel_dict = self.id_to_path[tag]
+        except KeyError:
+            misc.sprint(tag)
+            misc.sprint(self.id_to_path)
+            raise KeyError('This issue is caused because two different processes were used in the same terminal session with the density mode. Please retry in a new terminal.')
+
+        base = os.path.basename(os.path.dirname(Pdir))
+
+        if base == 'rw_me':
+            moduletag = (base, 2+hypp_id)
+        else:
+            moduletag = (base, 2)
+
+        module = self.f2pylib[moduletag]
+
+        if self.keep_ordering:
+            all_p = [event.get_momenta(orig_order)]
+        else:
+            all_p = event.get_all_momenta(orig_order, decay_chain=True)
+
+            if len(all_p) >1:
+                if self.helicity_reweighting:
+                    logger.warning("due to ordering ambiguity, we flip off helicity per helicity reweighting.")
+                self.helicity_reweighting = False
+
+        # add helicity information
+        hel_order = event.get_helicity(orig_order,
+                                     decay_chain=not self.keep_ordering)
+        if self.helicity_reweighting and 9 not in hel_order:
+            nhel = hel_dict[tuple(hel_order)]
+        else:
+            nhel = -1
+
+        pdg = list(orig_order[0])+list(orig_order[1])
+
+        # the particles are chosen -- and ranked, for an observable -- on the
+        # lab-frame momenta, laid out in the matrix element's order like pdg
+        # and all_p, so that a returned position is a leg for all three
+        lab_p = event.get_momenta(orig_order,
+                                 decay_chain=not self.keep_ordering)
+        boost_corrected = self.chose_particle_user_input(lab_p, pdg, self.momenta_boost, 'momenta_boost', fortran_format = False)
+        all_p = self.method_boost_event(event, all_p, orig_order, hypp_id, boost_corrected)
+        
+        refChoice_corrected = self.chose_particle_user_input(lab_p, pdg, self.helicity_direction, 'helicity_direction', fortran_format = True)
+        phi, theta = self.calculate_angles_rotation(refChoice_corrected, all_p, module)
+        
+        for i in range(len(all_p)):
+            #This block allows to choose which initial state particle is chosen as reference to define theta.
+            #If its pz is > 0 the default definition is correct, if it is < 0, then we need to add pi
+            if 0 not in self.axis_referential:
+                for k in range(len(self.axis_referential)):
+                    if self.axis_referential[k] in orig_order[0]: #check whether the pdg is in the initial state
+                        for j in range(len(orig_order[0])):
+                            if self.axis_referential[k] == orig_order[0][j]:
+                                pz_axis_referential = all_p[i][j][3]
+                                break #we quit the loop once we found which particle in the initial state is in axis_referential
+                        if pz_axis_referential < 0:
+                            theta[i] += math.pi
+
+            if self.symmetrise_initial_state: # if we want to calculate R(theta) + R(theta + pi)
+                import copy
+                theta_bis = [elem + math.pi for elem in theta]
+                all_p_bis = copy.deepcopy(all_p)
+                all_p_bis = self.rotation_density(module, all_p_bis, phi, theta_bis)
+
+        all_p = self.rotation_density(module, all_p, phi, theta)
+
+        if self.options['identical_particle_in_prod_and_decay'] == 'crash':
+            if len(all_p) > 1:
+                raise Exception("Ambiguous particle in production and decay. crash as requested by \'identical_particle_in_prod_and_decay\'")
+
+
+        # POS of py_get_density: a leg of the matrix element, like pdg and all_p
+        pos_corrected = self.chose_particle_user_input(lab_p, pdg, self.particle_in_density_matrix, 'particle_in_density_matrix', fortran_format = True)
+
+        status = []
+        for particle in event:
+            status.append(int(particle.status))
+
+        PDGs, _ = module.get_pdg_order()
+        PREFIX = module.get_prefix()
+        prefix_cor = []
+        All_PDGs = []
+        prefix_unique = []
+            
+        #Bloc to determine which sets of pdg-codes corresponds to which prefix
+        for i in range(len(PREFIX)):
+            prefix_cor.append(PREFIX[i].decode('UTF-8').strip().lower())
+            if prefix_cor[i] not in prefix_unique:
+                prefix_unique.append(prefix_cor[i])
+        for i in range(len(PDGs)):
+            All_PDGs.append(self.permutations_PGD(PDGs[i], status))
+
+        #We take the card in the general folder, not in the reweight folder
+        Card_dir = os.path.join(self.me_dir, "Cards", "param_card.dat")
+
+        # Initialisation of the Fortran scripts with param_card.dat
+        Initialise_allmatrix = getattr(module, 'initialise')
+        Initialise_allmatrix(Card_dir)
+        #for i in range(len(prefix_unique)):
+        #    InitialiseMatrix = getattr(module, prefix_unique[i] + 'initialisemodel')
+        #    InitialiseMatrix(Card_dir)   
+
+        #The prefix is defined for a given event
+        for k in range(len(All_PDGs)):
+                if pdg in All_PDGs[k]:
+                    prefix = prefix_cor[k]
+
+        get_density = lambda *args: module.py_get_density(orig_order[0]+orig_order[1], *args)
+        for i in range(len(all_p)):
+            pinv = self.invert_momenta(all_p[i])
+            # npdg = len(all_p[i]) #number of particles in the event
+            # the argument event.scale**2 is a dummy argument for LO processes, else it is taken as the value given in the LHE file
+            production_matrix = get_density(-1, pinv, pos_corrected, #self.number_changing_helicities,
+                                            self.allowed_helicities, event.aqcd, event.scale**2)
+
+            if self.symmetrise_initial_state:
+                pinv_bis = self.invert_momenta(all_p_bis[i])
+                production_matrix_bis = get_density(-1, pinv_bis, pos_corrected, #self.number_changing_helicities,
+                                            self.allowed_helicities, event.aqcd, event.scale**2)
+                
+            if self.symmetrise_initial_state:
+                rho_instance = dens.DensityMatrixObservables(production_matrix + production_matrix_bis, self.number_combinations * (self.number_combinations + 1) / 2)
+                new_value = rho_instance.density_matrix
+            else:
+                rho_instance = dens.DensityMatrixObservables(production_matrix, self.number_combinations * (self.number_combinations + 1) / 2)
+                new_value = rho_instance.density_matrix
+
+        return new_value
+
+
+
+    def calculate_weight(self, event, sud_mod=None):
+        """ This method overwrites the method of the same name in the class ReweightInterface.
+            For this mode, it does not do a lot.
+            Output: {'orig': w_orig} (dictionnary with the production matrix as value)
+        """
+        w_orig = self.calculate_matrix_element(event, 0)
+        return {'orig': w_orig}
+
+
+    def method_boost_event(self, event, all_p, orig_order, hypp_id, boost_corrected):
+        """ This method overwrites the method of the same name in the class ReweightInterface.
+            boost_corrected are positions (python format) in orig_order, like the momenta in all_p.
+            Output: new_all_p (all the boosted momenta of a given event)
+        """
+
+        if 0 in self.momenta_boost[0]: #if we don't want to boost the system
+            return all_p
+        if -1 in boost_corrected:
+            return all_p
+
+        # boost_corrected holds legs of the matrix element (0-based), the
+        # order all_p is in. This used to count the event's own lines,
+        # status-2 ones included, against them -- another particle whenever
+        # the LHE order is not the matrix element's, or a resonance line sits
+        # before the chosen leg.
+        # Each assignment of identical particles in all_p is its own guess of
+        # which particle sits on those legs, so each gets the frame of its own
+        # legs (one boost from all_p[0] for all of them left the others'
+        # chosen legs moving). Boosted directly, like the base class's frame
+        # and zboost branches, rather than re-read from a boosted copy of the
+        # event.
+        return [self._boost_to_chosen_legs(p, boost_corrected) for p in all_p]
+
+    def _boost_to_chosen_legs(self, momenta, positions):
+        """``momenta`` in the rest frame of the legs ``positions`` (0-based)"""
+        pboost = lhe_parser.FourMomentum()
+        for position in positions:
+            pboost += lhe_parser.FourMomentum(momenta[position])
+
+        if abs(pboost.px/pboost.E) < 1e-10 and abs(pboost.py/pboost.E) < 1e-10 and abs(pboost.pz/pboost.E) < 1e-10:
+            #if we try to boost with with a 4-momentum like [M, 0, 0, 0], we return the momenta without any boost
+            return momenta
+                
+        if abs(pboost.px/pboost.E) < 1e-10:
+            pboost.px = 0.
+        if abs(pboost.py/pboost.E) < 1e-10:
+            pboost.py = 0.
+        if abs(pboost.pz/pboost.E) < 1e-10:
+            pboost.pz = 0.
+
+        return self.boost_momenta_to_rest_frame(momenta, pboost)
+
+
+
+    @staticmethod
+    def chose_particle_user_input(momenta, pdg, user_input, name_input, fortran_format = False):
+        """
+        This function transforms the user_input for a given name_input into the position of particles in the original order.
+        The position of the particles can then be used to boost, rotate the event, etc.
+        user_input = (pdg codes, observable, ranks). The j-th position returned corresponds to the j-th pdg code given by the user,
+        such that the order of the user is kept (it is the order of the particles in the density matrix).
+        For each pdg code, the candidates are the particles of the process with this pdg code:
+          - without observable, the k-th occurrence of a pdg code in the user input takes the k-th candidate in the original order
+          - with an observable, the candidates are ranked in decreasing order of the observable (evaluated on momenta). The k-th
+            occurrence of a pdg code takes the k-th candidate, or the candidate of rank user_input[2][j] if ranks are given.
+        momenta: momenta of the event in the original order, pdg: pdg codes in the original order
+        fortran_format = True, means that we use the Fortran format for indices, so lists begin at 1, else we use Python format.
+        Output: position_particles ([-1] if the option is not used)
+        """
+        pdg_to_chose, observable = list(user_input[0]), user_input[1]
+        if 0 in pdg_to_chose: # if the user does not want to use this input
+            return [-1]
+
+        ranks = list(user_input[2]) if observable else [] # a ranking without observable is ignored (an error is already printed when reading the card)
+        if observable and not isinstance(getattr(lhe_parser.FourMomentum, observable, None), property):
+            raise ValueError(f'The observable {observable} is not recognised. Observables are defined in the class FourMomentum of lhe_parser.')
+        if ranks and len(ranks) != len(pdg_to_chose):
+            raise ValueError(f'The number of particle in {name_input}[0] and the number of ranks in {name_input}[2] do not match.')
+
+        # candidates[pid] are the positions of the particles with this pdg code, in the original order
+        candidates = {pid: [i for i in range(len(pdg)) if pdg[i] == pid] for pid in set(pdg_to_chose)}
+        for pid in candidates:
+            if not candidates[pid]:
+                raise ValueError(f'The pdg inputs for {name_input} are not correct. The pdg {pid} is not present in the process.')
+
+        if observable:
+            values = {i: getattr(lhe_parser.FourMomentum(momenta[i]), observable) for pos in candidates.values() for i in pos}
+            if any(len(set(values[i] for i in pos)) != len(pos) for pos in candidates.values()):
+                # if several particles of same pdg have the same value of the observable, we can not rank them so we use the default order.
+                # we do not crash the code because it can happen randomly for an event, even if the user_input is correct
+                logger.warning(f"Some particles in {name_input} have the same value for the observable given. For this event the order of the observable is not taken into account.")
+            else:
+                for pid in candidates:
+                    candidates[pid] = sorted(candidates[pid], key=lambda i: values[i], reverse=True) #ranking the particles via the observable's value
+
+        position_particles = []
+        for j, pid in enumerate(pdg_to_chose):
+            rank = ranks[j] if ranks else pdg_to_chose[:j].count(pid)
+            try:
+                position = candidates[pid][rank]
+            except IndexError:
+                if ranks:
+                    raise ValueError(f'There are not enough identical particles for the rank you chose in {name_input}. Please change your input')
+                raise ValueError(f'The pdg inputs for {name_input} are not correct. The pdg {pid} is not present {pdg_to_chose.count(pid)} times in the process.')
+            if position in position_particles:
+                raise ValueError(f'The same particle (pdg {pid}) is selected twice in {name_input}. Please change your input')
+            position_particles.append(position)
+
+        if fortran_format: # we add +1 because Fortran indices begin at 1 instead of 0 as in Python
+            position_particles = [i + 1 for i in position_particles]
+        return position_particles
+
+    def calculate_angles_rotation(self, position_particles, all_p, module):
+        """ Compute the angles theta and phi given the user's inputs.
+            Output: phi and theta for each element of all_p
+        """
+        if -1 not in position_particles:
+            phi, theta = [0] * len(all_p), [0] * len(all_p)
+            for i in range(len(all_p)):
+                pref = [0, 0, 0, 0]
+                for j in range(len(position_particles)):
+                    for k in range(len(pref)):
+                        pref[k] += all_p[i][position_particles[j] - 1][k]
+                phi[i], theta[i] = module.refchoicep(pref)
+        else:
+            phi, theta = [0] * len(all_p), [0] * len(all_p)
+
+        return phi, theta
+    
+    def rotation_density(self, module, all_p, phi, theta):
+        nexternal = len(all_p[0])
+        for i in range(len(all_p)):
+                all_p[i] = self.invert_momenta(all_p[i]) #put in fortran format
+                all_p[i] = module.rotationp(all_p[i], phi[i], theta[i], nexternal)
+                all_p[i] = self.invert_momenta(all_p[i]) #put back into python format
+
+                for j in range(len(all_p[i])):
+                    all_p[i][j] = tuple(all_p[i][j])
+        return all_p
+    
+    def permutations_PGD(self, PDG: list[int], status: list[int])-> list[list[int]]:
+        """
+        Input: a list of PDGs + a list of status
+        Output: all the possible PDGs permutations keeping incoming and outcoming particles separate
+        """
+        from itertools import permutations
+        nincoming, noutcoming = 0, 0
+        End = []
+
+        for i in range(len(status)):
+            if status[i] == -1:
+                nincoming += 1
+            elif status[i] == +1:
+                noutcoming += 1
+            elif status[i] == 2 or status[i] == -2: #if the particle is an intermediate particle, we keep them in the final state, it is to the user to not put them in the density matrix
+                noutcoming += 1
+            else:
+                raise ValueError("Status not recognised.")
+
+        InitialState = PDG[0:nincoming]
+        FinalState = PDG[nincoming:]
+        All_InitialState = list(set(list(permutations(InitialState))))
+        All_FinalState = list(set(list(permutations(FinalState))))
+        
+        list_initial_states = [list(All_InitialState[i]) for i in range(len(All_InitialState))]
+        list_final_states = [list(All_FinalState[i]) for i in range(len(All_FinalState))]
+        
+        for i in range(len(list_initial_states)):
+                for j in range(len(list_final_states)):
+                        End.append(list_initial_states[i] + list_final_states[j])
+
+        return End

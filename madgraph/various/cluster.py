@@ -74,6 +74,7 @@ def store_input(arg=''):
             frame = inspect.currentframe()
             args, _, _, values = inspect.getargvalues(frame)
             args = dict([(i, values[i]) for i in args if i != 'self'])
+            del frame, values
             id = f(self, **args)
             if self.nb_retry > 0:
                 self.retry_args[id] = args
@@ -882,6 +883,18 @@ class MultiCore(Cluster):
                         self.nb_done += 1
                         self.done.task_done()
     
+                if self.stoprequest.isSet():
+                    # A job failed: the workers stop, so nobody will run the
+                    # jobs still in the queue. Drop them instead of waiting
+                    # for them, the failure is reported after this loop.
+                    while True:
+                        try:
+                            self.queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        self.queue.task_done()
+                        self.submitted.get_nowait()
+
                 # Get from the various queue the Idle/Done/Running information 
                 # Those variable should be thread safe but approximate.
                 Idle = self.queue.qsize()
@@ -925,17 +938,10 @@ class MultiCore(Cluster):
             if update_first:
                 update_first(Idle, Running, Done)
             
-            if self.stoprequest.isSet():
-                if isinstance(self.fail_msg, Exception):
-                    raise self.fail_msg
-                elif isinstance(self.fail_msg, str):
-                    raise Exception(self.fail_msg)
-                elif self.fail_msg:
-                    # can happend that stoprequest is set bu not fail if no job have been resubmitted
-                    raise self.fail_msg[1].with_traceback(self.fail_msg[2])
-                # self.fail_msg is None can happen when no job was submitted -> ignore
+            failed, fail_msg = self.stoprequest.isSet(), self.fail_msg
 
-            # reset variable for next submission
+            # reset variable for next submission (also after a failure, the
+            # caller can go on with the next step on the same cluster)
             try:
                 self.lock.clear()
             except Exception:
@@ -946,8 +952,19 @@ class MultiCore(Cluster):
             self.nb_done = 0
             self.submitted = queue.Queue()
             self.pids = queue.Queue()
-            self.stoprequest.clear()
             self.id_to_packet = {}
+            self.fail_msg = None
+
+            if failed:
+                if isinstance(fail_msg, Exception):
+                    raise fail_msg
+                elif isinstance(fail_msg, str):
+                    raise Exception(fail_msg)
+                elif fail_msg:
+                    # can happend that stoprequest is set bu not fail if no job have been resubmitted
+                    raise fail_msg[1].with_traceback(fail_msg[2])
+                # fail_msg is None can happen when no job was submitted -> ignore
+            self.stoprequest.clear()
 
 
         except KeyboardInterrupt:

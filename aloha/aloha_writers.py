@@ -37,7 +37,7 @@ class WriteALOHA:
 
             
     def __init__(self, abstract_routine, dirpath, options=None):
-        if aloha.loop_mode:
+        if (aloha.loop_mode or aloha.dual_mode):
             self.momentum_size = 4
         else:
             self.momentum_size = 2
@@ -106,7 +106,7 @@ class WriteALOHA:
                                  
     def get_header_txt(self,mode=''): 
         """ Prototype for language specific header""" 
-        raise Exception('THis function should be overwritten')
+        raise Exception('This function should be overwritten')
         return ''
     
     def get_declaration_txt(self):
@@ -460,8 +460,8 @@ class ALOHAWriterForFortran(WriteALOHA):
     else:
         type2def['double'] = 'real*8'
         type2def['complex'] = 'complex*16'
-        
         format = 'd0'
+    type2def['dual'] = 'type(dual)'
     
     def get_fct_format(self, fct):
         """Put the function in the correct format"""
@@ -508,7 +508,10 @@ class ALOHAWriterForFortran(WriteALOHA):
         arguments = [arg for format, arg in self.define_argument_list(couplings)]
         if not self.offshell:
             output = 'vertex'
-            self.declaration.add(('complex','vertex'))
+            if aloha.dual_mode:
+                self.declaration.add(('dual','vertex'))
+            else:
+                self.declaration.add(('complex','vertex'))
         else:
             output = '%(spin)s%(id)d' % {
                      'spin': self.particles[self.outgoing -1],
@@ -526,6 +529,8 @@ class ALOHAWriterForFortran(WriteALOHA):
         """
         
         out = StringIO()
+        if aloha.dual_mode:
+            out.write('use dual_variables\n')
         out.write('implicit none\n')
         # Check if we are in formfactor mode
         if self.has_model_parameter:
@@ -556,20 +561,24 @@ class ALOHAWriterForFortran(WriteALOHA):
         for type, name in self.declaration.tolist():
             if type.startswith('list'):
                 type = type[5:]
+                if aloha.dual_mode and type=='complex':
+                    type = 'dual'
                 #determine the size of the list
                 if name in argument_var:
                     size ='*'
                 elif name.startswith('P'):
                     size='0:3'
+                    if aloha.dual_mode:
+                        type = 'dual'
                 elif name[0] in ['F','V']:
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 8
                     elif aloha.unitary_gauge == 3 and name[0] in 'V':
                         size = 7
                     else:
                         size = 6
                 elif name[0] == 'S':
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 5
                     elif aloha.unitary_gauge == 3: # FD gauge 
                         # Need to fix since this need to be dependent if S is a goldstone or not
@@ -577,7 +586,7 @@ class ALOHAWriterForFortran(WriteALOHA):
                     else:
                         size = 3
                 elif name[0] in ['R','T']: 
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 20
                     else:
                         size = 18
@@ -591,6 +600,8 @@ class ALOHAWriterForFortran(WriteALOHA):
                 out.write(' %s %s\n' % (self.type2def['complex'], name))
                 out.write(' external %s\n' % (name))
             else:
+                if aloha.dual_mode and (name[0] == 'T' or name[0] == 't' or name == 'denom'):
+                    type = 'dual'
                 out.write(' %s %s\n' % (self.type2def[type], name))
                 
         # Add the lines corresponding to the symmetry
@@ -654,7 +665,7 @@ class ALOHAWriterForFortran(WriteALOHA):
             if self.declaration.is_used('P%s' % self.outgoing):
                 self.get_one_momenta_def(self.outgoing, out)
 
-            if "P1T" in self.tag or "P1L" in self.tag:
+            if any(t in self.tag for t in ("P1T","P1TR","P1TL","P1L")):
                 for i in range(1,4):
                     P = "P%s" % (self.outgoing)
                     value = ["1d-30", "0d0", "1d-15"]
@@ -690,14 +701,14 @@ class ALOHAWriterForFortran(WriteALOHA):
         
         type = self.particles[i-1]
         
-        if aloha.loop_mode:
+        if (aloha.loop_mode or aloha.dual_mode):
             template ='P%(i)d(%(j)d) = %(sign)s%(type)s%(i)d(%(nb)d)\n'
         else:
             template ='P%(i)d(%(j)d) = %(sign)s%(operator)s(%(type)s%(i)d(%(nb2)d))\n'
 
         nb2 = 1
         for j in range(4):
-            if not aloha.loop_mode:
+            if (not aloha.loop_mode and not aloha.dual_mode):
                 nb = j + 1
                 if j == 0: 
                     assert not aloha.mp_precision 
@@ -1156,17 +1167,17 @@ class ALOHAWriterForFortranLoop(ALOHAWriterForFortran):
                 elif name in argument_var:
                     size ='*'
                 elif name[0] in ['F','V']:
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 8
                     else:
                         size = 6
                 elif name[0] == 'S':
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 5
                     else:
                         size = 3
                 elif name[0] in ['R','T']: 
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 20
                     else:
                         size = 18
@@ -1266,7 +1277,7 @@ class ALOHAWriterForFortranLoop(ALOHAWriterForFortran):
                 
         # define the resulting momenta
         if self.offshell:
-            if aloha.loop_mode:
+            if (aloha.loop_mode or aloha.dual_mode):
                 size_p = 4
             else:
                 size_p = 2
@@ -1602,17 +1613,17 @@ class ALOHAWriterForCPP(WriteALOHA):
                     continue
                     #should be define in the header
                 elif name[0] in ['F','V']:
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 8
                     else:
                         size = 6
                 elif name[0] == 'S':
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 5
                     else:
                         size = 3
                 elif name[0] in ['R','T']: 
-                    if aloha.loop_mode:
+                    if (aloha.loop_mode or aloha.dual_mode):
                         size = 20
                     else:
                         size = 18
@@ -1665,7 +1676,7 @@ class ALOHAWriterForCPP(WriteALOHA):
         if self.offshell:
             energy_pos = out_size -2
             type = self.particles[self.outgoing-1]
-            if aloha.loop_mode:
+            if (aloha.loop_mode or aloha.dual_mode):
                 size_p = 4
             else:
                 size_p = 2
@@ -1685,14 +1696,14 @@ class ALOHAWriterForCPP(WriteALOHA):
         
         type = self.particles[i-1]
         
-        if aloha.loop_mode:
+        if (aloha.loop_mode or aloha.dual_mode):
             template ='P%(i)d[%(j)d] = %(sign)s%(type)s%(i)d[%(nb)d];\n'
         else:
             template ='P%(i)d[%(j)d] = %(sign)s%(type)s%(i)d[%(nb2)d]%(operator)s;\n'
 
         nb2 = 0
         for j in range(4):
-            if not aloha.loop_mode:
+            if (not aloha.loop_mode and not aloha.dual_mode):
                 nb = j 
                 if j == 0: 
                     assert not aloha.mp_precision 
@@ -2214,7 +2225,9 @@ class ALOHAWriterForPython(WriteALOHA):
             shift = 0
         else:
             shift = -1 + self.momentum_size
-            
+            if aloha.unitary_gauge == 3 and match.group('var').startswith('S'):
+                shift += 4
+             
         return '%s[%s]' % (match.group('var'), int(match.group('num')) + shift)
 
     def change_var_format(self, name): 
@@ -2329,14 +2342,22 @@ class ALOHAWriterForPython(WriteALOHA):
                 coeff = 'COUP'
                 
             for ind in numerator.listindices():
+                shift = 0
+                if aloha.unitary_gauge == 3 and self.outname.startswith('S'):
+                    shift = 4
                 out.write('    %s[%d]= %s*%s\n' % (self.outname, 
-                                        self.pass_to_HELAS(ind), coeff, 
+                                        self.pass_to_HELAS(ind) + shift, coeff, 
                                         self.write_obj(numerator.get_rep(ind))))
         return out.getvalue()
     
-    def get_foot_txt(self):
+    def get_foot_txt(self, combine=False):
         if not self.offshell:
             return '    return vertex\n\n'
+        elif not combine and aloha.unitary_gauge == 3 and \
+             self.outname.startswith(('V','S')) and \
+             'P1N' not in self.tag:
+            return '    %(out)s = wavefunctions.multiply_propagator_factor(%(out)s, M%(num)s)\n    return %(out)s\n\n' % \
+                   {'out': self.outname, 'num': self.outgoing}
         else:
             return '    return %s\n\n' % (self.outname)
             
@@ -2391,10 +2412,14 @@ class ALOHAWriterForPython(WriteALOHA):
                 self.get_one_momenta_def(i+1, out)             
              
         # define the resulting momenta
-        if self.offshell:
+        bypass = False
+        if 'P1N' in self.tag and self.offshell and \
+           not self.declaration.is_used('P%s' % (self.outgoing)):
+            bypass = True
+        if self.offshell and not bypass:
             type = self.particles[self.outgoing-1]
             out.write('    %s%s = wavefunctions.WaveFunction(size=%s)\n' % (type, self.outgoing, out_size))
-            if aloha.loop_mode:
+            if (aloha.loop_mode or aloha.dual_mode):
                 size_p = 4
             else:
                 size_p = 2
@@ -2405,8 +2430,21 @@ class ALOHAWriterForPython(WriteALOHA):
                                              ''.join(p) % dict_energy))
             
             self.get_one_momenta_def(self.outgoing, out)
+            if any(t in self.tag for t in ("P1T","P1TR","P1TL","P1L")):
+                for i, value in zip(range(1,4), ("1e-30", "0.0", "1e-15")):
+                    out.write("    if abs(P%(P)s[0])*1e-10 > abs(P%(P)s[%(i)s]): P%(P)s[%(i)s] = %(val)s\n"
+                              % {"P": self.outgoing, "i": i, "val": value})
 
-               
+            i = self.outgoing
+            if self.declaration.is_used('Tnorm%s' % i):
+                out.write("    Tnorm{0} = (P{0}[1]*P{0}[1]+P{0}[2]*P{0}[2]+P{0}[3]*P{0}[3])**0.5\n".format(i))
+            if self.declaration.is_used('TnormZ%s' % i):
+                out.write("    TnormZ{0} = Tnorm{0} - P{0}[3]\n".format(i))
+            if self.declaration.is_used('FWP%s' % i):
+                out.write("    FWP{0} = (-P{0}[0] + Tnorm{0})**0.5\n".format(i))
+            if self.declaration.is_used('FWM%s' % i):
+                out.write("    FWM{0} = (-P{0}[0] - Tnorm{0})**0.5\n".format(i))
+
         # Returning result
         return out.getvalue()
 
@@ -2416,7 +2454,7 @@ class ALOHAWriterForPython(WriteALOHA):
         type = self.particles[i-1]
         
         main = '    P%d = [' % i
-        if aloha.loop_mode:
+        if (aloha.loop_mode or aloha.dual_mode):
             template ='%(sign)s%(type)s%(i)d[%(nb)d]'
         else:
             template ='%(sign)scomplex(%(type)s%(i)d[%(nb2)d])%(operator)s'
@@ -2425,7 +2463,7 @@ class ALOHAWriterForPython(WriteALOHA):
         strfile.write(main)
         data = []
         for j in range(4):
-            if not aloha.loop_mode:
+            if (not aloha.loop_mode and not aloha.dual_mode):
                 nb = j
                 if j == 0: 
                     assert not aloha.mp_precision 
@@ -2508,7 +2546,7 @@ class ALOHAWriterForPython(WriteALOHA):
                     text.write("    for i in range(%s,%s):\n" % (self.momentum_size, self.momentum_size+size))
                     text.write("        %(main)s[i] += tmp[i]\n" %{'main': main})
         
-        text.write(self.get_foot_txt())
+        text.write(self.get_foot_txt(combine=True))
 
         #ADD SYMETRY
         if sym:
@@ -2620,4 +2658,3 @@ class WriterFactory(object):
 #        ff = open(pjoin(output_dir, 'additional_aloha_function.f'), 'a')
 #        ff.write(unknow_fct_template % dico)
 #        ff.close()
-

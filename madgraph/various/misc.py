@@ -28,6 +28,7 @@ import optparse
 import time
 import shutil
 import stat
+import tempfile
 import traceback
 import gzip as ziplib
 import io
@@ -322,16 +323,32 @@ def which(program):
                 return exe_file
     return None
 
-def has_f2py():
-    has_f2py = False
-    if which('f2py'):
-        has_f2py = True
-    elif which('f2py%d.%d' %(sys.version_info.major, sys.version_info.minor)):
-        has_f2py = True
-    elif which('f2py%d' %(sys.version_info.major)):
-        has_f2py = True
+def default_f2py():
+    """The f2py command to use when none is configured (f2py_compiler).
 
-    return has_f2py       
+    The modules built by f2py are imported by the running Python, so use the
+    f2py of that Python: "<sys.executable> -m numpy.f2py". The f2py executables
+    in the PATH can belong to another Python (e.g. the f2py3 of the system).
+    They are only used, as f2pyX.Y, f2pyX or f2py, if this Python has no numpy.
+    Return None if no f2py is found."""
+
+    import importlib.util
+    import shlex
+    if sys.executable:
+        spec = importlib.util.find_spec('numpy')
+        if spec and spec.origin and \
+           os.path.isdir(os.path.join(os.path.dirname(spec.origin), 'f2py')):
+            return '%s -m numpy.f2py' % shlex.quote(sys.executable)
+
+    for name in ['f2py%d.%d' % sys.version_info[:2],
+                 'f2py%d' % sys.version_info[0],
+                 'f2py']:
+        if which(name):
+            return name
+    return None
+
+def has_f2py():
+    return default_f2py() is not None
         
 #===============================================================================
 #  Activate dependencies if possible. Mainly for tests
@@ -414,7 +431,7 @@ def which_lib(lib):
             return lib
     else:
         locations = sum([os.environ[env_path].split(os.pathsep) for env_path in
-           ["DYLD_LIBRARY_PATH","LD_LIBRARY_PATH","LIBRARY_PATH","PATH"] 
+           ["MG5_LIBRARY_PATH", "DYLD_LIBRARY_PATH","LD_LIBRARY_PATH","LIBRARY_PATH","PATH"] 
                                                   if env_path in os.environ],[])
         for path in locations:
             lib_file = os.path.join(path, lib)
@@ -510,6 +527,65 @@ def copytree(*args, **opts):
     if 'copy_function' not in opts:
         opts['copy_function'] = shutil.copy
     return shutil.copytree(*args, **opts)
+
+#===============================================================================
+# Atomic file replacement
+#===============================================================================
+def atomic_write(path, content):
+    """Write ``content`` to ``path`` so that any concurrent reader sees either
+    the complete old file or the complete new one, but never a truncated one.
+
+    ``open(path, 'w')`` (and therefore ``shutil.copy``) truncates the
+    destination before the first byte is written, so a reader that opens the
+    file in that window gets a short read.  For the files this is used on --
+    ``Source/make_opts`` above all, which is shared by every MG5 process on the
+    machine and re-written by each of them -- that failure is silent: a
+    truncated make_opts still *parses*, so ``make`` falls back to its builtins
+    ($(FC)=f77, no $(libext), no -ffixed-line-length-132) and the build dies
+    much later with unrelated column-72 Fortran errors.
+
+    The temporary file is created in the same directory as the destination:
+    os.replace is only atomic within one filesystem.
+    """
+    path = os.path.abspath(path)
+    dirname = os.path.dirname(path)
+    binary = isinstance(content, bytes)
+    fd, tmp = tempfile.mkstemp(dir=dirname,
+                               prefix='.%s.' % os.path.basename(path),
+                               suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb' if binary else 'w') as fsock:
+            fsock.write(content)
+            fsock.flush()
+            os.fsync(fsock.fileno())
+        # mkstemp creates the file 0600; make_opts and friends have to stay
+        # readable by whoever else uses the install.
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        else:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_copy(src, dst):
+    """``shutil.copy(src, dst)``, but the destination is replaced atomically.
+
+    Like shutil.copy, ``dst`` may be a directory, in which case the basename of
+    ``src`` is used.  See :func:`atomic_write` for why this matters.  The source
+    is read into memory, so this is for configuration-sized files.
+    """
+    if os.path.isdir(dst):
+        dst = os.path.join(dst, os.path.basename(src))
+    with open(src, 'rb') as fsock:
+        content = fsock.read()
+    atomic_write(dst, content)
+    return dst
 
 #===============================================================================
 # Compiler which returns smart output error in case of trouble
@@ -798,11 +874,8 @@ def stdchannel_redirected(stdchannel, dest_filename):
             if dest_file is not None:
                 dest_file.close()
     else:
-        try:
-            logger.debug('no stdout/stderr redirection due to debug level')
-            yield
-        finally:
-            return
+        logger.debug('no stdout/stderr redirection due to debug level')
+        yield
         
         
 def get_open_fds():
@@ -1252,7 +1325,11 @@ def gunzip(path, keep=False, stdout=None):
         if stdout:
             os.system('gunzip  %s -c %s > %s' % (options, path, stdout))
         else:
-            os.system('gunzip %s %s' % (options, path)) 
+            # -f: without it gunzip asks "already exists -- do you wish to
+            # overwrite (y or n)?" as soon as the uncompressed file is already
+            # there. Nothing answers that prompt here, so gunzip would silently
+            # decompress nothing and leave a stale file behind.
+            os.system('gunzip -f %s %s' % (options, path))
         return 0
     
     if not stdout:
@@ -1530,6 +1607,33 @@ def get_HEPTools_location_setter(HEPToolsDir,type):
         return "%s=%s:$%s "%(target_env_var,target_path,target_env_var)
     else:
         return ''
+
+def get_pythia8_merging_plugin(pythia8_path):
+    """The 'Init:plugins' entry ('<library>::aMCatNLOHooks') of the merging
+    hook that main164 of this Pythia8 installation loads as a plugin, as the
+    main164 of Pythia8 8.318 does, or None if its main164 does not (up to
+    Pythia8 8.317, main164 sets the hook itself) or the plugin is missing.
+    The library is given by its absolute path, since the shower does not run
+    with the Pythia8 library directory in the library search path."""
+
+    for examples in (pjoin(pythia8_path, 'share', 'Pythia8', 'examples'),
+                     pjoin(pythia8_path, 'examples')):
+        try:
+            source = open(pjoin(examples, 'main164.cc')).read()
+        except IOError:
+            continue
+        # join the adjacent string literals of the C++ source
+        source = re.sub(r'"\s*"', '', source)
+        if 'Init:plugins += {libpythia8amcatnloHooks.so::aMCatNLOHooks}' not in source:
+            return None
+        library = os.path.abspath(pjoin(pythia8_path, 'lib', 'libpythia8amcatnloHooks.so'))
+        if not os.path.isfile(library):
+            return None
+        # a path that the Pythia8 card (or MG5aMC's reading of it) would cut
+        if re.search(r'[\s,{}"!=]', library):
+            library = os.path.basename(library)
+        return '%s::aMCatNLOHooks' % library
+    return None
 
 def get_shell_type():
     """ Try and guess what shell type does the user use."""
@@ -1979,11 +2083,25 @@ class EasterEgg(object):
         "*                                                          *\n" + \
         "*     https://en.wikipedia.org/wiki/Z_comme_Zorglub        *\n"    
 
+    towel_day_banner = "*      .---------.                                         *\n" + \
+        "*      |  DON'T  |    The Guide: you're reading it.        *\n" + \
+        "*      |  PANIC  |    Type 'help' for in-line help.        *\n" + \
+        "*      '---------'                                         *\n" + \
+        "*                                                          *\n" + \
+        "*      .---------.                                         *\n" + \
+        "*      |~~~~~~~~~|    The Towel: useful for wrapping       *\n" + \
+        "*      |~ TOWEL ~|    your phase space cuts, or just       *\n" + \
+        "*      |~~~~~~~~~|    crying when your job crashes.        *\n" + \
+        "*      '---------'                                         *\n" + \
+        "*                                                          *\n" + \
+        "*         ) ) )                                            *\n" + \
+        "*        ( ( (        A cup of tea: feed its Brownian      *\n" + \
+        "*      .-------.-.    motion to The Infinite Improbability *\n" + \
+        "*      |  tea  |-'    Drive (the Monte Carlo integration)  *\n" + \
+        "*      '-------'      to obtain cross sections (probably). *\n"
 
 
-
-
-    special_banner = {(4,5): May4_banner, (14,10): Zcommezorglub}
+    special_banner = {(4,5): May4_banner, (25,5): towel_day_banner, (14,10): Zcommezorglub}
 
     
     def __init__(self, msgtype):
@@ -2168,7 +2286,8 @@ It has been validated for the last time with version: %s""",
     
 
 #decorator
-def set_global(loop=False, unitary=True, mp=False, cms=False):
+def set_global(loop=False, unitary=True, mp=False, cms=False,
+               dual=0, npwave=(0,)):
     from functools import wraps
     import aloha
     import aloha.aloha_lib as aloha_lib
@@ -2179,10 +2298,15 @@ def set_global(loop=False, unitary=True, mp=False, cms=False):
             old_gauge = aloha.unitary_gauge
             old_mp = aloha.mp_precision
             old_cms = aloha.complex_mass
+            old_dual = aloha.dual_mode
+            # npwave is a list mutated in place, so keep a copy of it
+            old_npwave = list(aloha.npwave)
             aloha.loop_mode = loop
             aloha.unitary_gauge = unitary
             aloha.mp_precision = mp
             aloha.complex_mass = cms
+            aloha.dual_mode = dual
+            aloha.npwave = list(npwave)
             aloha_lib.KERNEL.clean()
             try:
                 out =  f(*args, **opt)
@@ -2191,11 +2315,15 @@ def set_global(loop=False, unitary=True, mp=False, cms=False):
                 aloha.unitary_gauge = old_gauge
                 aloha.mp_precision = old_mp
                 aloha.complex_mass = old_cms
+                aloha.dual_mode = old_dual
+                aloha.npwave = old_npwave
                 raise
             aloha.loop_mode = old_loop
             aloha.unitary_gauge = old_gauge
             aloha.mp_precision = old_mp
             aloha.complex_mass = old_cms
+            aloha.dual_mode = old_dual
+            aloha.npwave = old_npwave
             aloha_lib.KERNEL.clean()
             return out
         return deco_f_set
@@ -2304,7 +2432,11 @@ def import_python_lhapdf(lhapdfconfig):
                         import lhapdf
                         use_lhapdf=True
                         break
-                    except ImportError as  error:
+                    except (ImportError, SystemError) as  error:
+                        # SystemError: compiled lhapdf module incompatible
+                        # with the running python interpreter
+                        logger.debug('fail to import lhapdf from %s: %s',
+                                     sys.path[0], error)
                         sys.path.pop(0)
                         continue
             else:
@@ -2327,7 +2459,9 @@ def import_python_lhapdf(lhapdfconfig):
                         import lhapdf
                         use_lhapdf=True
                         break
-                    except ImportError as error:
+                    except (ImportError, SystemError) as error:
+                        logger.debug('fail to import lhapdf from %s: %s',
+                                     sys.path[0], error)
                         sys.path.pop(0)
                         continue
             else:
@@ -2337,7 +2471,7 @@ def import_python_lhapdf(lhapdfconfig):
             try:
                 import lhapdf
                 use_lhapdf=True
-            except ImportError:
+            except (ImportError, SystemError):
                 print('fail')
                 logger.warning("Failed to access python version of LHAPDF: "\
                                    "If the python interface to LHAPDF is available on your system, try "\

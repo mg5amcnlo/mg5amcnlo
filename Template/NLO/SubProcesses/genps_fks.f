@@ -294,8 +294,8 @@ c
      &     ,del2,del3,del30,der,derivative,errder,random,ran2,virtgranny
      &     ,virtgranny_red,MC_sum_factor,xmbe2hatlow,xmbe2hatupp
      &     ,xmbe2inv,xmbe2inv_temp,xinv_redvirtgranny,xinv_virtgranny
-      external derivative,ran2,virtgranny,xinv_redvirtgranny
-     &     ,xinv_virtgranny
+      external derivative,ran2,virtgranny,virtgranny_red
+     &     ,xinv_redvirtgranny,xinv_virtgranny
 c     granny stuff
       double precision tiny,granny_m2(-1:1),step,granny_m2_red_local(
      &     -1:1)
@@ -998,8 +998,8 @@ c Trivial, but prevents loss of accuracy
       ! event-projection if use_evpr is set to false
       !(note that in e+e- collisions, if tau is generated with a BW
       ! then use_evpr is set to true)
-      if ((lpp(1).eq.1.and.lpp(2).eq.1).or.
-     $   (lpp(1).eq.2.and.lpp(2).eq.2).or.
+      if ((abs(lpp(1)).eq.1.and.abs(lpp(2)).eq.1).or.
+     $   (abs(lpp(1)).eq.2.and.abs(lpp(2)).eq.2).or.
      $   (lpp(1).eq.0.and.lpp(2).eq.0)) then
           use_evpr = .true.
       else if ((abs(lpp(1)).eq.3.and.abs(lpp(2)).eq.3).or.

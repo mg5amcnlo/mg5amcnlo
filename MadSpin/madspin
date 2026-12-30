@@ -32,6 +32,7 @@ import optparse
 root_path = os.path.split(os.path.dirname(os.path.realpath( __file__ )))[0]
 sys.path.insert(0, root_path)
 
+import sysconfig
 
 # Write out nice usage message if called with -h or --help
 usage = "usage: %prog [options] [FILE] "
@@ -56,8 +57,8 @@ import subprocess
 # Check if optimize mode is (and should be) activated
 if __debug__ and not options.debug and \
     (not os.path.exists(os.path.join(root_path, 'bin','create_release.py')) or options.web):
-        subprocess.call([sys.executable] + ['-O'] + sys.argv)
-        sys.exit()
+        # keep the exit code of the re-executed run
+        sys.exit(subprocess.call([sys.executable] + ['-O'] + sys.argv))
 
 import logging
 import logging.config

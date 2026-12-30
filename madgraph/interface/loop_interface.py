@@ -57,13 +57,17 @@ class CheckLoop(mg_interface.CheckValidForCmd):
         of the Loop interface."""
         
         mg_interface.MadGraphCmd.check_display(self,args)
-        
+
+        # 'display diagrams' also accepts options (--no_open, --merge, ...) which
+        # must not be mistaken for a diagram type or for the output directory
+        positional = [a for a in args[1:] if not a.startswith('-')]
+
         if all([not amp['process']['has_born'] for amp in self._curr_amps]):
-            if args[0]=='diagrams' and len(args)>=2 and args[1]=='born':
+            if args[0]=='diagrams' and positional and positional[0]=='born':
                 raise self.InvalidCmd("Processes generated do not have born diagrams.")
-        
-        if args[0]=='diagrams' and len(args)>=3 and args[1] not in ['born','loop']:
-            raise self.InvalidCmd("Can only display born or loop diagrams, not %s."%args[1])
+
+        if args[0]=='diagrams' and len(positional)>=2 and positional[0] not in ['born','loop']:
+            raise self.InvalidCmd("Can only display born or loop diagrams, not %s."%positional[0])
 
     def check_tutorial(self, args):
         """check the validity of the line"""
@@ -609,8 +613,9 @@ own and set the path to its library in the MG5aMC option '%(p)s'.""" % {'p': key
     def ML5export(self, nojpeg = False, main_file_name = ""):
         """Export a generated amplitude to file"""
 
-        if not self._curr_helas_model:
-            self._curr_helas_model = helas_call_writers.FortranUFOHelasCallWriter(self._curr_model)
+        # Always use a new writer: the one of a previous output caches calls
+        # formatted for that exporter (e.g. fk_ widths of madevent/standalone_rw)
+        self._curr_helas_model = helas_call_writers.FortranUFOHelasCallWriter(self._curr_model)
         def generate_matrix_elements(self):
             """Helper function to generate the matrix elements before exporting"""
 
@@ -717,6 +722,8 @@ own and set the path to its library in the MG5aMC option '%(p)s'.""" % {'p': key
     def ML5finalize(self, nojpeg, online = False):
         """Copy necessary sources and output the ps representation of 
         the diagrams, if needed"""
+
+        self._curr_exporter.export_onia_files(self._curr_matrix_elements)
 
         if self._export_format in self.supported_ML_format:
             logger.info('Export UFO model to MG4 format')

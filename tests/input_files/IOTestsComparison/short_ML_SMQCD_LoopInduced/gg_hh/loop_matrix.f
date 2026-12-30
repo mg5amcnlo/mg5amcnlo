@@ -389,9 +389,24 @@ C      requirement.
       INTEGER POLARIZATIONS(0:NEXTERNAL,0:5)
       COMMON/ML5_0_BEAM_POL/POLARIZATIONS
 
+C     This array specifies which external particles' mass should be
+C      kept offshell according to the 'generate' command
+      LOGICAL KEEP_OFFSHELL_MASS(NEXTERNAL)
+
+
 C     ----------
 C     BEGIN CODE
 C     ----------
+
+C     If KEEP_OFFSHELL_MASS is .true., then its mass is computed as
+C      m**2 = p**2
+C     If KEEP_OFFSHELL_MASS is .false., then its mass is taken from
+C      pmass.inc
+      KEEP_OFFSHELL_MASS(1) = .FALSE.
+      KEEP_OFFSHELL_MASS(2) = .FALSE.
+      KEEP_OFFSHELL_MASS(3) = .FALSE.
+      KEEP_OFFSHELL_MASS(4) = .FALSE.
+
 
       IF(ML_INIT) THEN
         CALL PRINT_MADLOOP_BANNER()
@@ -428,12 +443,18 @@ C       Setup the file paths
         CALL JOINPATH(TMP,COLORDENOMFNAME,COLORDENOMFN)
         CALL JOINPATH(TMP,HELFILTERFNAME,HELFILTERFN)
 
-C       Make sure that the loop filter is disabled when there is
-C        spin-2 particles for 2>1 or 1>2 processes
-        IF(MAX_SPIN_EXTERNAL_PARTICLE.GT.3.AND.(NEXTERNAL.LE.3.AND.HELI
-     $CITYFILTERLEVEL.NE.0)) THEN
-          WRITE(*,*) '##INFO: Helicity filter deactivated for 2>1'
-     $     //' processes involving spin 2 particles.'
+C       Disable the helicity filter for 2>1 and 1>2 processes.
+C       In the c.m. frame one particle is then at rest (the
+C       final state of a 2>1, the decaying one of a 1>2), and
+C       which helicities vanish depends on the frame: at rest
+C       the helicity is defined along z, a boost changes it.
+C       A filter learned in one frame silently drops part of
+C       the result in another (u d~ > w+: virtual = 0 with the
+C       W along -z) and the stability test cannot see it.
+C       The tree-level standalone output does the same.
+        IF(NEXTERNAL.LE.3.AND.HELICITYFILTERLEVEL.NE.0) THEN
+          WRITE(*,*) '##INFO: Helicity filter deactivated for 2>1 and'
+     $     //' 1>2 processes.'
           HELICITYFILTERLEVEL = 0
 C         We write a dummy filter for structural reasons here
           OPEN(1, FILE=HELFILTERFN, ERR=6116, STATUS='NEW'
@@ -522,9 +543,11 @@ C      helicity is asked
         GOTO 101
  100    CONTINUE
         FOUNDLOOPFILTER=.FALSE.
+C       Keep all loop amplitudes for 2>1 and 1>2 processes: this filter
+C       stores zeros per helicity, which can depend on the frame too.
         DO J=1,NCOMB
           DO I=NCTAMPS+1,NLOOPAMPS
-            GOODAMP(I,J)=(.NOT.USELOOPFILTER)
+            GOODAMP(I,J)=(.NOT.USELOOPFILTER).OR.(NEXTERNAL.LE.3)
           ENDDO
         ENDDO
  101    CONTINUE
@@ -659,7 +682,7 @@ C        trust the evaluation for checks.
       IF (IMPROVEPSPOINT.GE.0) THEN
 C       Make the input PS more precise (exact onshell and
 C        energy-momentum conservation)
-        CALL ML5_0_IMPROVE_PS_POINT_PRECISION(PS)
+        CALL ML5_0_IMPROVE_PS_POINT_PRECISION(KEEP_OFFSHELL_MASS, PS)
       ENDIF
 
       DO I=1,NEXTERNAL
@@ -1315,13 +1338,22 @@ C      VARIABLES FROM A GIVEN VARIABLE IN DOUBLE PRECISION
       REAL*16 MP_PS(0:3,NEXTERNAL),MP_P(0:3,NEXTERNAL)
       COMMON/ML5_0_MP_PSPOINT/MP_PS,MP_P
       REAL*8 P(0:3,NEXTERNAL)
+      LOGICAL KEEP_OFFSHELL_MASS(NEXTERNAL)
+
+      KEEP_OFFSHELL_MASS(1) = .FALSE.
+      KEEP_OFFSHELL_MASS(2) = .FALSE.
+      KEEP_OFFSHELL_MASS(3) = .FALSE.
+      KEEP_OFFSHELL_MASS(4) = .FALSE.
+
+
 
       DO I=1,NEXTERNAL
         DO J=0,3
           MP_PS(J,I)=P(J,I)
         ENDDO
       ENDDO
-      CALL ML5_0_MP_IMPROVE_PS_POINT_PRECISION(MP_PS)
+      CALL ML5_0_MP_IMPROVE_PS_POINT_PRECISION(KEEP_OFFSHELL_MASS
+     $ ,MP_PS)
       DO I=1,NEXTERNAL
         DO J=0,3
           MP_P(J,I)=MP_PS(J,I)

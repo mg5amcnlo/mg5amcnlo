@@ -118,10 +118,11 @@ C       Set up process information from file symfact
             NFACT=IFACT
           ENDIF
         ENDDO
-        DSIG1 = NFACT
  10     CLOSE(LUN)
+        DSIG1 = NFACT
         RETURN
  20     WRITE(*,*)'Error opening symfact.dat. No symmetry factor used.'
+        DSIG1 = NFACT
         RETURN
       ENDIF
 C     Continue only if IMODE is 0, 4 or 5
@@ -167,15 +168,19 @@ C       LP=SIGN(1,LPP(IB(2)))
       CHANNEL = SUBDIAG(1)
       CALL RANMAR(RHEL)
       CALL RANMAR(RCOL)
-C     Select a flavor combination (need to do here for right sign)
-      CALL RANMAR(R)
-      IPSEL=0
-      DO WHILE (R.GE.0D0 .AND. IPSEL.LT.IPROC)
-        IPSEL=IPSEL+1
-        R=R-DABS(PD(IPSEL))/PD(0)
-      ENDDO
+      IF (IMODE.EQ.0) THEN
+C       Select a flavor combination (need to do here for right sign)
+        CALL RANMAR(R)
+        IPSEL=0
+        DO WHILE (R.GE.0D0 .AND. IPSEL.LT.IPROC)
+          IPSEL=IPSEL+1
+          R=R-DABS(PD(IPSEL))/PD(0)
+        ENDDO
 
-      RWGT_VALUE=REWGT(PP,1)
+        RWGT_VALUE=REWGT(PP,1)
+      ELSE
+        RWGT_VALUE=1D0
+      ENDIF
 C     1 argument is for IVEC=1
       CALL SMATRIX1(P1,RHEL, RCOL,CHANNEL,1, DSIGUU, SELECTED_HEL(1),
      $  SELECTED_COL(1))
@@ -312,6 +317,8 @@ C     MINCFIG has this config number
       COMMON/TO_CONFIGS/MINCFIG, MAXCFIG
       INTEGER MAPCONFIG(0:LMAXCONFIGS), ICONFIG
       COMMON/TO_MCONFIGS/MAPCONFIG, ICONFIG
+      INTEGER IMIRROR_GLOBAL, IPROC_GLOBAL
+      COMMON/TO_MIRROR/ IMIRROR_GLOBAL, IPROC_GLOBAL
 C     Keep track of whether cuts already calculated for this event
       LOGICAL CUTSDONE,CUTSPASSED
       COMMON/TO_CUTSDONE/CUTSDONE,CUTSPASSED
@@ -414,6 +421,10 @@ C           LP=SIGN(1,LPP(IB(2)))
           IB(1) = 2
           IB(2) = 1
         ENDIF
+C       config and mirror of this warp (used by the clustering in
+C        REWGT and by UNWGT)
+        ICONFIG = SYMCONF(ICONF_VEC(CURR_WARP))
+        IMIRROR_GLOBAL = IMIRROR_VEC(CURR_WARP)
         DO IWARP=1, WARP_SIZE
           IVEC = (CURR_WARP-1)*WARP_SIZE+IWARP
 C         Do not need those three here. do I?	 
@@ -459,6 +470,10 @@ C         Select a flavor combination (need to do here for right sign)
           IB(1) = 2
           IB(2) = 1
         ENDIF
+C       config and mirror of this warp (used by the clustering in
+C        REWGT and by UNWGT)
+        ICONFIG = SYMCONF(ICONF_VEC(CURR_WARP))
+        IMIRROR_GLOBAL = IMIRROR_VEC(CURR_WARP)
         DO IWARP=1, WARP_SIZE
           IVEC = (CURR_WARP-1)*WARP_SIZE+IWARP
           DSIGUU = ALL_OUT(IVEC)
@@ -510,6 +525,7 @@ C           Call UNWGT to unweight and store events
       ENDDO
 
       END
+
 
 
 

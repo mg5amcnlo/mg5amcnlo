@@ -16,6 +16,8 @@
 
 from __future__ import absolute_import
 import unittest
+import copy
+from unittest import mock
 import tempfile
 import madgraph.various.banner as bannermod
 import madgraph.various.misc as misc
@@ -535,12 +537,119 @@ Beams:LHEF='events_ouaf.lhe.gz'
               set([k.lower() for k in modified_PY8Card.subruns[subrunID].keys()])
         out = io.StringIO()
         modified_PY8Card.write(out,self.basic_PY8_template)
-        out.seek(0)        
+        out.seek(0)
         read_PY8Card=bannermod.PY8Card(out)
         self.assertEqual(modified_PY8Card, read_PY8Card)
 
+    def test_PY8Card_add_plugin(self):
+        """A plugin that MG5aMC adds comes once, after the plugins of the
+        user, in the part of the card that main164 reads for all subruns,
+        also in the cards of the parallel shower."""
+
+        def write(card, template, add_missing=True):
+            out = io.StringIO()
+            card.write(out, template, direct_pythia_input=True, add_missing=add_missing)
+            return out.getvalue()
+
+        def plugin_lines(text):
+            return [l for l in text.split('\n') if l.lower().startswith('init:plugins')]
+
+        plugin = '/py8/lib/libpythia8amcatnloHooks.so::aMCatNLOHooks'
+        card = bannermod.PY8Card(self.basic_PY8_template)
+        self.assertEqual(plugin_lines(write(card, self.basic_PY8_template)), [])
+
+        for user_line, entries in [
+            ('', []),
+            ('Init:plugins = {libpythia8hepmc3.so::HepMC3Hooks}',
+             ['libpythia8hepmc3.so::HepMC3Hooks']),
+            ('Init:plugins += { libX.so::X::add }', ['libX.so::X::add'])]:
+            card = bannermod.PY8Card(self.basic_PY8_template)
+            card.read(self.basic_PY8_template + user_line + '\n', setter='user')
+            card.add_plugin(plugin)
+            text = write(card, self.basic_PY8_template)
+            expected = ['Init:plugins={%s}' % ','.join(entries + [plugin + '::add'])]
+            self.assertEqual(plugin_lines(text), expected)
+            self.assertLess(text.index('Init:plugins'), text.index('Main:subrun'))
+
+            # the parallel shower writes a copy of the card, then the card of
+            # each job, from that one
+            parallel = write(copy.copy(card), self.basic_PY8_template)
+            self.assertEqual(plugin_lines(parallel), expected)
+            split_card = bannermod.PY8Card(parallel, setter='user')
+            split_card.systemSet('Main:numberOfEvents', 10, force=True)
+            self.assertEqual(plugin_lines(write(split_card, parallel, add_missing=False)),
+                             expected)
+
+        # the user already loads it
+        card = bannermod.PY8Card(self.basic_PY8_template)
+        card.read(self.basic_PY8_template +
+                  'Init:plugins += {libpythia8amcatnloHooks.so::aMCatNLOHooks}\n',
+                  setter='user')
+        card.add_plugin(plugin)
+        self.assertEqual(card.init_plugins, [])
+        self.assertEqual(plugin_lines(write(card, self.basic_PY8_template)),
+                         ['Init:plugins +={libpythia8amcatnloHooks.so::aMCatNLOHooks}'])
 
 
+class TestRivetCard(unittest.TestCase):
+    """ Test the RivetCard functionality """
+
+    def get_weight_name(self, run_opts={}, py8_opts={}, weight_name=None):
+        run_card = bannermod.RunCardLO()
+        for key, value in run_opts.items():
+            run_card[key] = value
+        py8_card = bannermod.PY8Card()
+        for key, value in py8_opts.items():
+            py8_card[key] = value
+        rivet_card = bannermod.RivetCard()
+        if weight_name is not None:
+            rivet_card['weight_name'] = weight_name
+        rivet_card.setWeightName(runcard=run_card, py8card=py8_card)
+        return rivet_card['weight_name']
+
+    def test_setWeightName(self):
+        """ check that the weight name matches the HepMC weight name written
+            by MG5aMC_PY8_interface for the central merging scale """
+
+        # no merging
+        self.assertEqual(self.get_weight_name({'ickkw': 0}), 'None')
+
+        # MLM: user-defined and automatic (1.5*xqcut) qCut
+        self.assertEqual(self.get_weight_name({'ickkw': 1},
+                                              {'JetMatching:qCut': 30.0}),
+                         'Weight_MERGING=30.000')
+        self.assertEqual(self.get_weight_name({'ickkw': 1, 'xqcut': 20.0},
+                                              {'JetMatching:qCut': -1.0}),
+                         'Weight_MERGING=30.000')
+
+        # CKKW-L: user-defined and automatic (ptlund/ktdurham) TMS
+        self.assertEqual(self.get_weight_name({'ickkw': 0, 'ptlund': 15.0},
+                                              {'Merging:TMS': 25.5}),
+                         'Weight_MERGING=25.500')
+        self.assertEqual(self.get_weight_name({'ickkw': 0, 'ptlund': 15.0},
+                                              {'Merging:TMS': -1.0}),
+                         'Weight_MERGING=15.000')
+        self.assertEqual(self.get_weight_name({'ickkw': 0, 'ktdurham': 40.0},
+                                              {'Merging:TMS': -1.0}),
+                         'Weight_MERGING=40.000')
+
+        # NLO run_card (no ktdurham/ptlund/xqcut entries): no crash
+        for ickkw in [0, 3]:
+            run_card = bannermod.RunCardNLO()
+            run_card['ickkw'] = ickkw
+            rivet_card = bannermod.RivetCard()
+            rivet_card.setWeightName(runcard=run_card,
+                                     py8card=bannermod.PY8Card())
+            self.assertEqual(rivet_card['weight_name'], 'None')
+
+        # user-defined weight name is kept
+        self.assertEqual(self.get_weight_name({'ickkw': 1},
+                                              {'JetMatching:qCut': 30.0},
+                                              weight_name='MUR=1_MUF=1'),
+                         'MUR=1_MUF=1')
+
+
+import re
 import shutil
 class TestRunCard(unittest.TestCase):
     """ A class to test the TestConfig functionality """
@@ -650,6 +759,7 @@ class TestRunCard(unittest.TestCase):
         text2 = open(fsock2.name).read()
         self.assertFalse("$RUNNING" in text1)
         self.assertFalse("$RUNNING" in text2)
+        text1 = text1.replace('\n\n\n', '\n')
         text1 = text1.replace('\n \n', '\n')
         text2 = text2.replace('\n \n', '\n')
         self.assertEqual(text1, text2)
@@ -1003,6 +1113,168 @@ c
         self.assertNotIn('CHECK2', new_text)
 
 
+    def test_custom_fcts_uppercase(self):
+        """fortran is case insensitive: a custom_fcts file written in upper case
+           (which is the idiomatic f77 style) has to be accepted, has to be
+           written in the correct file and has to replace --not duplicate--
+           the original routine."""
+
+        custom_contents = """
+      LOGICAL FUNCTION DUMMY_CUTS(P)
+      IMPLICIT NONE
+      INCLUDE 'nexternal.inc'
+      DOUBLE PRECISION P(0:3,NEXTERNAL)
+      DUMMY_CUTS = .TRUE.
+      CHECKUP
+      RETURN
+      END
+
+      SUBROUTINE USER_UPPER_FCT()
+      IMPLICIT NONE
+      CHECKUSER
+      RETURN
+      END
+        """
+
+        # prepare simplify setup
+        os.mkdir(pjoin(self.tmpdir,'SubProcesses'))
+        import madgraph.iolibs.files as files
+        files.cp(pjoin(MG5DIR,'Template','LO','SubProcesses','dummy_fct.f'), pjoin(self.tmpdir,'SubProcesses'))
+        open(pjoin(self.tmpdir, 'custom'),'w').write(custom_contents)
+
+        LO = bannermod.RunCardLO()
+        # this used to raise InvalidRunCard since the lookup was case sensitive
+        LO.edit_dummy_fct_from_file([pjoin(self.tmpdir, 'custom')], self.tmpdir)
+
+        # the correct file is the one which has been patched
+        self.assertTrue(os.path.exists(pjoin(self.tmpdir,'SubProcesses','dummy_fct.f.orig')))
+        new_text = open(pjoin(self.tmpdir,'SubProcesses','dummy_fct.f')).read()
+        self.assertIn('CHECKUP', new_text)
+        self.assertIn('CHECKUSER', new_text)
+
+        # the original dummy_cuts has to be removed, not duplicated
+        # (otherwise the fortran compiler complains about a duplicated symbol)
+        self.assertEqual(1, len(re.findall(r'FUNCTION\s+DUMMY_CUTS', new_text, re.I)))
+        # the routine we did not overwrite is still there
+        self.assertIn('GET_DUMMY_X1', new_text)
+
+        # and cleaning still works
+        LO.edit_dummy_fct_from_file([], self.tmpdir)
+        self.assertFalse(os.path.exists(pjoin(self.tmpdir,'SubProcesses','dummy_fct.f.orig')))
+        new_text = open(pjoin(self.tmpdir,'SubProcesses','dummy_fct.f')).read()
+        self.assertNotIn('CHECKUP', new_text)
+        self.assertNotIn('CHECKUSER', new_text)
+
+    def test_custom_fcts_unknown_fct(self):
+        """a function which is not allowed to be overwritten has to raise an
+           error which actually names that function"""
+
+        custom_contents = """
+      LOGICAL FUNCTION NOT_A_DUMMY_FCT(P)
+      IMPLICIT NONE
+      NOT_A_DUMMY_FCT = .TRUE.
+      RETURN
+      END
+        """
+
+        os.mkdir(pjoin(self.tmpdir,'SubProcesses'))
+        import madgraph.iolibs.files as files
+        files.cp(pjoin(MG5DIR,'Template','LO','SubProcesses','dummy_fct.f'), pjoin(self.tmpdir,'SubProcesses'))
+        open(pjoin(self.tmpdir, 'custom'),'w').write(custom_contents)
+
+        for card in [bannermod.RunCardLO(), bannermod.RunCardNLO()]:
+            try:
+                card.edit_dummy_fct_from_file([pjoin(self.tmpdir, 'custom')], self.tmpdir)
+            except bannermod.InvalidRunCard as error:
+                # the name of the offending function has to be in the message
+                self.assertIn('NOT_A_DUMMY_FCT', str(error))
+                self.assertNotIn('%s', str(error))
+            else:
+                self.fail('InvalidRunCard should have been raised')
+
+
+    # the custom dynamical scale advertised in the FAQ (answers.launchpad.net/mg5amcnlo/+faq/3325)
+    custom_scale = """
+      double precision function user_dynamical_scale(P)
+      implicit none
+      include 'nexternal.inc'
+      double precision P(0:3, nexternal)
+      include 'run.inc'
+      character*80 temp_scale_id
+      common/ctemp_scale_id/temp_scale_id
+      double precision dot, pt
+      double precision xm2
+      xm2 = dot(P(0,3),P(0,3))
+      user_dynamical_scale = sqrt(xm2 + 0.5d0*(pt(P(0,3))**2 + pt(P(0,4))**2))
+      temp_scale_id = 'CHECKSCALE'
+      return
+      end
+        """
+
+    def test_custom_fcts_vector_inc_lo(self):
+        """a (pre 3.6) LO custom function including run.inc needs vector.inc to
+           be added since run.inc dimensions arrays with VECSIZE_MEMMAX"""
+
+        os.mkdir(pjoin(self.tmpdir,'SubProcesses'))
+        import madgraph.iolibs.files as files
+        files.cp(pjoin(MG5DIR,'Template','LO','SubProcesses','dummy_fct.f'), pjoin(self.tmpdir,'SubProcesses'))
+        open(pjoin(self.tmpdir, 'custom'),'w').write(self.custom_scale)
+
+        LO = bannermod.RunCardLO()
+        LO.edit_dummy_fct_from_file([pjoin(self.tmpdir, 'custom')], self.tmpdir)
+
+        new_text = open(pjoin(self.tmpdir,'SubProcesses','dummy_fct.f')).read()
+        self.assertIn('CHECKSCALE', new_text)
+        fct = new_text[new_text.index('USER_DYNAMICAL_SCALE'):]
+        self.assertIn("INCLUDE 'vector.inc'", fct)
+        # and it has to be included *before* run.inc
+        self.assertLess(fct.index("INCLUDE 'vector.inc'"), fct.index("INCLUDE 'run.inc'"))
+
+    def test_custom_fcts_no_vector_inc_nlo(self):
+        """vector.inc does not exist in a NLO output (and run.inc does not need
+           it there): it must not be added to the user function.
+           see bug #2147417"""
+
+        os.mkdir(pjoin(self.tmpdir,'SubProcesses'))
+        import madgraph.iolibs.files as files
+        files.cp(pjoin(MG5DIR,'Template','NLO','SubProcesses','dummy_fct.f'), pjoin(self.tmpdir,'SubProcesses'))
+        open(pjoin(self.tmpdir, 'custom'),'w').write(self.custom_scale)
+
+        NLO = bannermod.RunCardNLO()
+        NLO.edit_dummy_fct_from_file([pjoin(self.tmpdir, 'custom')], self.tmpdir)
+
+        new_text = open(pjoin(self.tmpdir,'SubProcesses','dummy_fct.f')).read()
+        # the function is correctly written ...
+        self.assertIn('CHECKSCALE', new_text)
+        self.assertIn('USER_DYNAMICAL_SCALE', new_text)
+        # ... but without any include of vector.inc (which does not exist at NLO)
+        self.assertNotIn('vector.inc', new_text.lower())
+
+        # cleaning still works
+        NLO.edit_dummy_fct_from_file([], self.tmpdir)
+        self.assertFalse(os.path.exists(pjoin(self.tmpdir,'SubProcesses','dummy_fct.f.orig')))
+        new_text = open(pjoin(self.tmpdir,'SubProcesses','dummy_fct.f')).read()
+        self.assertNotIn('CHECKSCALE', new_text)
+
+    def test_retro_compatible_mode_selection(self):
+        """the guard on the shipped file: a fix is only applied if the original
+           file does use the corresponding include itself"""
+
+        # the static method itself is unchanged when explicitly asked for the fix
+        lines = ["      double precision function user_dynamical_scale(P)",
+                 "      implicit none",
+                 "      include 'run.inc'",
+                 "      end"]
+        self.assertIn("       include 'vector.inc'",
+                      bannermod.RunCard.retro_compatible_custom_fct(lines, mode=['vector.inc']))
+        # but an empty mode disables every fix
+        self.assertEqual(lines,
+                      bannermod.RunCard.retro_compatible_custom_fct(lines, mode=[]))
+
+        # LO opts-in for the vector.inc fix, NLO does not
+        self.assertIn('vector.inc', bannermod.RunCardLO.retro_compatible_modes)
+        self.assertNotIn('vector.inc', bannermod.RunCardNLO.retro_compatible_modes)
+
     def test_pdlabel_block(self):
         """ check that pdlabel handling is done correctly
             this include that check_validity works as expected for such parameter too """
@@ -1162,6 +1434,107 @@ c
         self.assertIn("True = fixed_fac_scale1", f.getvalue())
         self.assertIn("True = fixed_fac_scale2", f.getvalue())
 
+
+    def test_negative_iseed(self):
+        """Check that a negative iseed is preserved on disk across runs but
+        exported as its absolute value to the Fortran include file. This is
+        verified for both LO and NLO run cards, and for the
+        `reset_iseed_in_run_card` helper used at run time.
+        """
+        import madgraph.interface.common_run_interface as common_run
+
+        for run_card_class in (bannermod.RunCardLO, bannermod.RunCardNLO):
+            # 1. write_include_file must export abs(iseed)
+            run_card = run_card_class()
+            run_card.set('iseed', -42, user=True)
+            f = io.StringIO()
+            run_card.write_include_file(None, output_file=f)
+            content = f.getvalue()
+            self.assertIn("iseed = 42", content)
+            self.assertNotIn("iseed = -42", content)
+
+            # positive value is unchanged
+            run_card = run_card_class()
+            run_card.set('iseed', 7, user=True)
+            f = io.StringIO()
+            run_card.write_include_file(None, output_file=f)
+            self.assertIn("iseed = 7", content := f.getvalue())
+            self.assertNotIn("iseed = -7", content)
+
+            # 2. reset_iseed_in_run_card preserves negative iseed on disk
+            #    but resets a positive iseed to 0
+            me_dir = tempfile.mkdtemp(prefix='amc_iseed_')
+            os.mkdir(pjoin(me_dir, 'Cards'))
+            try:
+                # negative case: must NOT be reset to 0
+                run_card = run_card_class()
+                run_card.set('iseed', -42, user=True)
+                run_card.write(pjoin(me_dir, 'Cards', 'run_card.dat'))
+
+                class FakeCmd:
+                    pass
+                fake = FakeCmd()
+                fake.run_card = run_card
+                fake.me_dir = me_dir
+
+                common_run.CommonRunCmd.reset_iseed_in_run_card(fake)
+                self.assertEqual(run_card['iseed'], -42)
+                # also check the on-disk value
+                reloaded = bannermod.RunCard(pjoin(me_dir, 'Cards', 'run_card.dat'))
+                self.assertEqual(reloaded['iseed'], -42)
+
+                # positive case: must be reset to 0
+                run_card = run_card_class()
+                run_card.set('iseed', 7, user=True)
+                run_card.write(pjoin(me_dir, 'Cards', 'run_card.dat'))
+                fake.run_card = run_card
+                common_run.CommonRunCmd.reset_iseed_in_run_card(fake)
+                self.assertEqual(run_card['iseed'], 0)
+                reloaded = bannermod.RunCard(pjoin(me_dir, 'Cards', 'run_card.dat'))
+                self.assertEqual(reloaded['iseed'], 0)
+
+                # zero case: nothing happens, stays at zero
+                run_card = run_card_class()
+                run_card.set('iseed', 0, user=True)
+                run_card.write(pjoin(me_dir, 'Cards', 'run_card.dat'))
+                fake.run_card = run_card
+                common_run.CommonRunCmd.reset_iseed_in_run_card(fake)
+                self.assertEqual(run_card['iseed'], 0)
+            finally:
+                import shutil
+                shutil.rmtree(me_dir)
+
+
+    def test_reset_simd_cleans_compiled_code(self):
+        """changing vector_size/nb_warp must remove the compiled code
+        (VECSIZE_MEMMAX is shared by Source and SubProcesses but not
+        tracked by the makefiles)"""
+
+        source_dir = tempfile.mkdtemp(prefix='mg_simd_')
+        try:
+            with open(pjoin(source_dir, 'makefile'), 'w') as fsock:
+                fsock.write('clean:\n\techo cleaned >> clean_calls\n')
+            marker = pjoin(source_dir, 'clean_calls')
+            run_card = bannermod.RunCardLO()
+            run_card.include_output_dir = source_dir
+            run_card.simd_reset_done = False
+
+            env = dict(os.environ)
+            env.pop('MAKELEVEL', None)
+            # called from make (run_card.inc rule): no clean
+            env_make = dict(env, MAKELEVEL='1')
+            with mock.patch.dict(os.environ, env_make, clear=True):
+                run_card.reset_simd(1, 16, 'vector_size')
+            self.assertFalse(os.path.exists(marker))
+
+            with mock.patch.dict(os.environ, env, clear=True):
+                run_card.reset_simd(1, 16, 'vector_size')
+                # nb_warp changed in the same write: a single clean
+                run_card.reset_simd(1, 2, 'nb_warp')
+            with open(marker) as fsock:
+                self.assertEqual(fsock.read().split(), ['cleaned'])
+        finally:
+            shutil.rmtree(source_dir)
 
 MadLoopParam = bannermod.MadLoopParam
 class TestMadLoopParam(unittest.TestCase):

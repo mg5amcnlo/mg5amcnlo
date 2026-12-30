@@ -147,7 +147,7 @@ class VirtualExporter(object):
         """
         return 
 
-    def convert_model(self, model, wanted_lorentz=[], wanted_couplings=[]):
+    def convert_model(self, model, wanted_lorentz=[], wanted_couplings=[], **opts):
         return
     
     def finalize(self,matrix_element, cmdhistory, MG5options, outputflag, second_exporter=None):
@@ -343,6 +343,7 @@ C
         fsock.writelines(text)
         return vector_size        
 
+
     #===========================================================================
     # copy the Template in a new directory.
     #===========================================================================
@@ -533,6 +534,9 @@ C
         """Pass information for MA5"""
         
         self.proc_defs = cmd._curr_proc_defs
+        # only a model that defines Fock states can ever need setonia (and
+        # therefore rw_onia.f) in the model library
+        self.has_boundstates = bool(getattr(cmd, '_fockstates', []))
 
     #===========================================================================
     # Create jpeg diagrams, html pages,proc_card_mg5.dat and madevent.tar.gz
@@ -713,6 +717,7 @@ C
     def make_model_symbolic_link(self):
         """Make the copy/symbolic links"""
         model_path = self.dir_path + '/Source/MODEL/'
+        open(pjoin(model_path, 'ldme.inc'), 'w')
         if os.path.exists(pjoin(model_path, 'ident_card.dat')):
             mv(model_path + '/ident_card.dat', self.dir_path + '/Cards')
         if os.path.exists(pjoin(model_path, 'particles.dat')):
@@ -722,6 +727,7 @@ C
         mv(model_path + '/param_card.dat', self.dir_path + '/Cards/param_card_default.dat')
         ln(model_path + '/coupl.inc', self.dir_path + '/Source')
         ln(model_path + '/coupl.inc', self.dir_path + '/SubProcesses')
+        ln(model_path + 'ldme.inc', self.dir_path + '/Source')
         self.make_source_links()
         
     def make_source_links(self):
@@ -804,12 +810,22 @@ param_card.inc: MODEL/MG5_param.dat\n\t../bin/madevent treatcards param\n'''
             model_line='''$(LIBDIR)libmodel.$(libext): MODEL param_card.inc vector.inc\n\tcd MODEL; make    
 param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         
+        dual_libs = ''
+        dhelas_dual = ''
+        for npwave in aloha.npwave:
+            if npwave > 0:
+                dual_libs += ' $(LIBDIR)libdhelas%i.$(libext)'%npwave
+                dhelas_dual += '\n$(LIBDIR)libdhelas%i.$(libext): DHELAS%i\n'%(npwave,npwave)
+                dhelas_dual += '\tcd DHELAS%i; make; cd ..'%npwave
+
         replace_dict= {'libraries': set_of_lib, 
                        'model':model_line,
                        'additional_dsample': '',
                        'additional_dependencies':'',
                        'additional_clean':'',
-                       'running': ''} 
+                       'running': '',
+                       'dual_libs': dual_libs,
+                       'dhelas_dual': dhelas_dual}
 
         if self.opt['running']:
             replace_dict['running'] ="  $(LIBDIR)librunning.$(libext): RUNNING\n\tcd RUNNING; make"
@@ -893,6 +909,7 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
             return True
         else:
             return replace_dict
+
     #===========================================================================
     # write_pmass_file
     #===========================================================================
@@ -902,12 +919,305 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         model = matrix_element.get('processes')[0].get('model')
         
         lines = []
+        onium = -1
+        onium_mass = 0
+        counter = 0
+        for wf in matrix_element.get_external_wavefunctions():
+            mass = model.get('particle_dict')[wf.get('pdg_code')].get('mass')
+            if wf.get('onium'):
+                if onium == -1:
+                    onium = wf.get('onium').get('index')
+                    mass = "mdl_M%i"%abs(wf.get('onium').get('id'))
+                elif onium == wf.get('onium').get('index'):
+                    onium = -1
+                    counter += 1
+                    continue
+                # if onium == -1:
+                #     onium = wf.get('onium').get('index')
+                #     if mass.lower() != "zero":
+                #         onium_mass = "abs(%s)" % mass
+                #     else:
+                #         onium_mass = mass
+                #     counter += 1
+                #     continue
+                # elif onium == wf.get('onium').get('index'):
+                #     onium = -1
+                #     if mass.lower() != "zero":
+                #         mass = "abs(%s)" % mass
+                #     if onium_mass.lower() != "zero":
+                #         if mass.lower() != "zero":
+                #             mass = onium_mass+"+"+mass
+                #         else:
+                #             mass = onium_mass
+                else:
+                    raise MadGraph5Error("The file 'pmass.inc' cannot be produced.")
+            elif mass.lower() != "zero":
+                mass = "abs(%s)" % mass
+
+            lines.append("pmass(%d)=%s" % \
+                         (wf.get('number_external')-counter, mass))
+
+        # Write the file
+        writer.writelines(lines)
+
+        return True
+
+    #===========================================================================
+    # write_onia_file
+    #===========================================================================
+    def write_onia_file(self, writer, matrix_element):
+        """Write the onia.inc file for MG4"""
+
+        model = matrix_element.get('processes')[0].get('model')
+
+        # Extract number of external particles
+        (nexternal, ninitial) = matrix_element.get_nexternal_ninitial()
+        nonia = matrix_element.get_nonia()
+        npwave = matrix_element.get_npwave()
+        der_order = matrix_element.get_highest_derivate_order()
+
+        lines = []
+        lines.append("INTEGER    NONIA")
+        if npwave: 
+            lines.append("INTEGER    NPWAVE")
+            lines.append("INTEGER    DER_ORDER")
+        lines.append("PARAMETER (NONIA=%d)"%nonia)
+        if npwave: 
+            lines.append("PARAMETER (NPWAVE=%d)"%npwave)
+            lines.append("PARAMETER (DER_ORDER=%d)"%der_order)
+
+        # Get mapping between production of bound states and open production mode
+        mapping = []
+        pairs = []
+        n = []
+        s = []
+        l = []
+        j = []
+        c = []
+        onia = [0]*nonia
+        onium = -1
+        onium_mass = 0
+        counter = 0
+        for wf in matrix_element.get_external_wavefunctions():
+            mass = model.get('particle_dict')[wf.get('pdg_code')].get('mass')
+            if wf.get('onium'):
+                if onium == -1:
+                    onium = wf.get('onium').get('index')
+                    mapping.append(wf.get('number_external')-counter)
+                    if wf.get('is_part'):
+                        pairs.append(wf.get('onium').get('index')+1)
+                    else:
+                        pairs.append(-(wf.get('onium').get('index')+1))
+                    n.append(wf.get('onium').get('N'))
+                    s.append(wf.get('onium').get('S'))
+                    l.append(wf.get('onium').get('L'))
+                    j.append(wf.get('onium').get('J'))
+                    c.append(wf.get('onium').get('C'))
+                    onia[onium] = wf.get('number')-counter
+                    counter += 1
+                    continue
+                elif onium == wf.get('onium').get('index'):
+                    onium = -1
+                    if wf.get('is_part'):
+                        pairs.append(wf.get('onium').get('index')+1)
+                    else:
+                        pairs.append(-(wf.get('onium').get('index')+1))
+                else:
+                    raise MadGraph5Error("The file 'onia.inc' cannot be produced.")
+            else:
+                pairs.append(0)
+            mapping.append(wf.get('number_external')-counter)
+
+        lines.append("\nINTEGER MAPPING(%i)"%(nexternal+nonia))
+        lines.append("INTEGER PAIRS(%i)"%(nexternal+nonia))
+        lines.append("DATA (MAPPING(i),i=1,%d)/%s/" % \
+                         (nexternal+nonia,",".join(str(x) for x in mapping)))
+        lines.append("DATA (PAIRS(i),i=1,%d)/%s/" % \
+                         (nexternal+nonia,",".join(str(x) for x in pairs)))
+
+        lines.append("\nINTEGER ONIA(NONIA), N_ONIA(NONIA), S_ONIA(NONIA), L_ONIA(NONIA), J_ONIA(NONIA), C_ONIA(NONIA)")
+        lines.append("DATA (ONIA(i),i=1,%d)/%s/" % \
+                         (nonia,",".join(str(x) for x in onia)))
+        lines.append("DATA (N_ONIA(i),i=1,%d)/%s/" % \
+                         (nonia,",".join(str(x) for x in n)))
+        lines.append("DATA (S_ONIA(i),i=1,%d)/%s/" % \
+                         (nonia,",".join(str(x) for x in s)))
+        lines.append("DATA (L_ONIA(i),i=1,%d)/%s/" % \
+                         (nonia,",".join(str(x) for x in l)))
+        lines.append("DATA (J_ONIA(i),i=1,%d)/%s/" % \
+                         (nonia,",".join(str(x) for x in j)))
+        lines.append("DATA (C_ONIA(i),i=1,%d)/%s/" % \
+                         (nonia,",".join(str(x) for x in c)))
+
+        # Write the file
+        writer.writelines(lines)
+
+        return True
+
+    #===========================================================================
+    # write_dual_opts_file
+    #===========================================================================
+    def write_dual_opts_file(self, writer, matrix_element):
+        """Write the dual_opts.inc file for MG4"""
+        
+        model = matrix_element.get('processes')[0].get('model')
+
+        # auxilary functions
+        def falling_factorial_int(n, k):
+            if k > n and n > 0:
+                return 0
+            else:
+                prod = 1
+                for i in range(0, k):
+                    prod *= (n - i)
+                return prod
+            
+        def falling_factorial_real(n, k):
+            prod = 1
+            for i in range(0, k):
+                prod *= (n - float(i))
+            return prod
+
+        def stirling_second_kind(n, k):
+            S_table = [[0]*(k+1) for _ in range(n+1)]
+            
+            for i in range(n+1):
+                for j in range(k+1):
+                    if j == 0 or j > i:
+                        S_table[i][j] = 0
+                    elif j == 1 or j == i:
+                        S_table[i][j] = 1
+                    else:
+                        S_table[i][j] = j*S_table[i-1][j] + S_table[i-1][j-1]
+            
+            return S_table[n][k]
+
+        def get_indep_partitions(n):
+            def get_subpartitions(n, max_part):
+                if n == 0: return [[]]
+                result = []
+                for k in range(min(max_part, n), 0, -1): 
+                    for rest in get_subpartitions(n - k, k - 1):
+                        if all((k & r) == 0 for r in rest):
+                            result.append([k] + rest)
+                return result
+            
+            parts = get_subpartitions(n, n)
+            parts = [sorted(p) for p in parts]
+            return sorted(parts, key=lambda x: (len(x), x))
+
+
+        # Extract number of external particles
+        (nexternal, ninitial) = matrix_element.get_nexternal_ninitial()
+        nonia = matrix_element.get_nonia()
+        npwave = matrix_element.get_npwave()
+        der_order = matrix_element.get_highest_derivate_order()
+        
+        # These lists collect the hardcoded values used in the dual module
+        nd_list = []                                        # Number of derivatives of the dual number i-th component
+        bn_list = []                                        # bell numbers associated with a group of order nd
+        sn_list = [[] for _ in range(npwave)]               # Stirling numbers that decomposed the dual number i-th component
+                                                            # Note that: b(n) = sum_m s_n(m)
+        split_part_list = [[] for _ in range(2**npwave-1)]  # Independent partitions of the dual number i-th component
+        ffi_list = [[] for _ in range(9)]                   # falling factorials used for integer powers -4<n<4
+        ffr_list = [[] for _ in range(4)]                   # falling factorials used for real powers |n| = 0.5, 1.5
+
+        for k in range(1, 2**npwave):
+            nd_list.append(bin(k).count('1'))
+        
+
+        for k in range(1,npwave+1):
+            T = [[0 for _ in range(k+1)] for _ in range(k+1)]
+            T[0][0] = 1
+            for i in range(1,k+1):
+                T[i][0] = T[i-1][i-1]
+                for j in range(1,k+1):
+                    T[i][j] = T[i-1][j-1] + T[i][j-1]
+
+            bn_list.append(T[k][0])
+
+        for k in range(1,npwave+1):
+            for j in range(1,npwave+1):
+                sn_list[k-1].append(stirling_second_kind(k,j))
+
+        for k in range(2**npwave-1):
+            split_part_list[k] = get_indep_partitions(k+1)
+
+
+        for k in range(1,npwave+1):
+            for j in range(len(ffi_list)):
+                ffi_list[j].append(falling_factorial_int(-4+j,k))
+
+
+        for k in range(1,npwave+1):
+            for j in range(len(ffr_list)):
+                ffr_list[j].append(falling_factorial_real(-1.5+j,k))
+
+        # building document lines
+        lines = []
+        lines.append("INTEGER    NONIA")
+        lines.append("INTEGER    NPWAVE")
+        lines.append("INTEGER    DER_ORDER")
+        lines.append("PARAMETER (NONIA=%d)"%nonia)
+        lines.append("PARAMETER (NPWAVE=%d)"%npwave)
+        lines.append("PARAMETER (DER_ORDER=%d)"%der_order)
+
+        nd_max_str = ",".join(str(int(i)) for i in nd_list)
+        bn_array_str = ",".join(str(int(i)) for i in bn_list)
+        lines.append(f"INTEGER, PARAMETER :: ND_MAX({len(nd_list)}) = (/{nd_max_str}/)")
+        lines.append(f"INTEGER, PARAMETER :: BN_ARRAY({len(bn_list)}) = (/{bn_array_str}/)")
+        lines.append(f"INTEGER :: SN_ARRAY(NPWAVE,NPWAVE)")
+        lines.append(f"INTEGER :: SPLIT(1:2**NPWAVE-1,{max(bn_list)},NPWAVE)")
+        lines.append(f"INTEGER :: FALLFACT_INT(-4:6,NPWAVE)")
+        lines.append(f"REAL*8 :: FALLFACT_REAL(-1:2,NPWAVE)")
+
+        lines.append("")
+        lines.append("INTEGER    SN, FF")
+        for i in range(1,npwave+1):
+            sn_array_str = ",".join(str(int(j)) for j in sn_list[i-1])
+            lines.append(f"DATA (SN_ARRAY({i}, SN), SN = 1, {npwave}) /{sn_array_str}/")
+
+        for i in range(2**npwave-1):
+            bn = 0
+            for j in range(len(split_part_list[i])):
+                bn+=1
+                split_str = ",".join(str(int(n)) for n in split_part_list[i][j])
+                lines.append(f"DATA (SPLIT({i+1}, {bn}, SN), SN = 1, {len(split_part_list[i][j])}) /{split_str}/")
+
+
+        lines.append("")
+        for i in range(len(ffi_list)):
+            fallfac_str = ",".join(str(int(j)) for j in ffi_list[i])
+            lines.append(f"DATA (FALLFACT_INT({-4+i}, FF), FF = 1, {npwave}) /{fallfac_str}/")
+
+        for i in range(len(ffr_list)):
+            if i == 0:
+                fallfac_str = ",".join(str(j) for j in ffr_list[i])
+                lines.append(f"DATA (FALLFACT_REAL({-1+i}, FF), FF = 1, {npwave}) /{fallfac_str}/!POW = {-1.5+i}")
+            else:
+                fallfac_str = ",".join(str(j) for j in ffr_list[i])
+                lines.append(f"DATA (FALLFACT_REAL({-1+i}, FF), FF = 1, {npwave}) /{fallfac_str}/\t!POW = {-1.5+i}")
+
+        # Write the file
+        writer.writelines(lines)
+
+        return True
+
+    #===========================================================================
+    # write_pmassonia_file
+    #===========================================================================
+    def write_pmassonia_file(self, writer, matrix_element):
+        """Write the onia.inc file for MG4"""
+
+        model = matrix_element.get('processes')[0].get('model')
+
+        lines = []
         for wf in matrix_element.get_external_wavefunctions():
             mass = model.get('particle_dict')[wf.get('pdg_code')].get('mass')
             if mass.lower() != "zero":
                 mass = "abs(%s)" % mass
 
-            lines.append("pmass(%d)=%s" % \
+            lines.append("pmass_onia(%d)=%s" % \
                          (wf.get('number_external'), mass))
 
         # Write the file
@@ -953,9 +1263,24 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         lines = []
         for iproc, proc in enumerate(matrix_element.get('processes')):
             legs = proc.get_legs_with_decays()
+
+            idup = []
+            onium = False
+            for l in legs:
+                if l.get('onium'):
+                    if not onium:
+                        onium = True
+                        idup.append(str(l.get('onium').get('id')))
+                    else:
+                        onium = False
+                        continue
+                else:
+                    idup.append(str(l.get('id')))
+
             lines.append("DATA (IDUP(i,%d,%d),i=1,%d)/%s/" % \
                          (iproc + 1, numproc+1, nexternal,
-                          ",".join([str(l.get('id')) for l in legs])))
+                          ",".join(idup)))
+
             if iproc == 0 and numproc == 0:
                 for i in [1, 2]:
                     lines.append("DATA (MOTHUP(%d,i),i=1,%2r)/%s/" % \
@@ -976,10 +1301,22 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
                 else:
                     # First build a color representation dictionnary
                     repr_dict = {}
+                    onium = False
                     for l in legs:
-                        repr_dict[l.get('number')] = \
-                            proc.get('model').get_particle(l.get('id')).get_color()\
-                            * (-1)**(1+l.get('state'))
+                        if l.get('onium'):
+                            if not onium:
+                                onium = True
+                                repr_dict[l.get('number')] = \
+                                    l.get('onium').get('C')\
+                                    * (-1)**(1+l.get('state'))
+                            else:
+                                onium = False
+                                continue
+                        else:
+                            repr_dict[l.get('number')] = \
+                                proc.get('model').get_particle(l.get('id')).get_color()\
+                                * (-1)**(1+l.get('state'))
+
                     # Get the list of color flows
                     color_flow_list = \
                         matrix_element.get('color_basis').color_flow_decomposition(repr_dict,
@@ -987,10 +1324,21 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
                     # And output them properly
                     for cf_i, color_flow_dict in enumerate(color_flow_list):
                         for i in [0, 1]:
+                            color_flow = []
+                            onium = False
+                            for l in legs:
+                                if l.get('onium'):
+                                    if not onium:
+                                        onium = True
+                                        color_flow.append("%3r" % color_flow_dict[l.get('number')][i])
+                                    else:
+                                        onium = False
+                                        continue
+                                else:
+                                    color_flow.append("%3r" % color_flow_dict[l.get('number')][i])
                             lines.append("DATA (ICOLUP(%d,i,%d,%d),i=1,%2r)/%s/" % \
                                  (i + 1, cf_i + 1, numproc+1, nexternal,
-                                  ",".join(["%3r" % color_flow_dict[l.get('number')][i] \
-                                            for l in legs])))
+                                  ",".join(color_flow)))
 
         return lines
 
@@ -1021,8 +1369,13 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
     #===========================================================================
 
     def convert_model(self, model, wanted_lorentz = [],
-                             wanted_couplings = []):
-        """ Create a full valid MG4 model from a MG5 model (coming from UFO)"""
+                             wanted_couplings = [],
+                             npwave = 0, **opts):
+        """ Create a full valid MG4 model from a MG5 model (coming from UFO)
+
+        Every exporter takes **opts so that an option meant for one of them
+        (npwave here) can be passed by keyword to all of them and silently
+        ignored by those that do not care about it."""
 
         # Make sure aloha is in quadruple precision if needed
         old_aloha_mp=aloha.mp_precision
@@ -1036,11 +1389,14 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         if 'vector_size' not in self.opt['output_options']:
             self.opt['output_options']['vector_size'] = self.default_vector_size
 
-        model_builder = UFO_model_to_mg4(model, write_dir, self.opt + self.proc_characteristic)
+        model_opts = self.opt + self.proc_characteristic
+        model_opts['onia'] = getattr(self, 'has_boundstates', False)
+        model_builder = UFO_model_to_mg4(model, write_dir, model_opts)
         model_builder.build(wanted_couplings)
 
-        # Backup the loop mode, because it can be changed in what follows.
+        # Backup the loop and dual modes, because they can be changed in what follows.
         old_loop_mode = aloha.loop_mode
+        old_dual_mode = aloha.dual_mode
 
         # Create the aloha model or use the existing one (for loop exporters
         # this is useful as the aloha model will be used again in the 
@@ -1066,12 +1422,15 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
 
         # Write them out
         write_dir=pjoin(self.dir_path, 'Source', 'DHELAS')
+        if npwave > 0:
+            write_dir=pjoin(self.dir_path, 'Source', 'DHELAS%i'%npwave)
         options= {}
         options['vector.inc'] = True if self.opt['export_format']=='madevent' else False
         aloha_model.write(write_dir, 'Fortran', options=options)
 
-        # Revert the original aloha loop mode
+        # Revert the original aloha loop and dual modes
         aloha.loop_mode = old_loop_mode
+        aloha.dual_mode = old_dual_mode
 
         #copy Helas Template
         cp(MG5DIR + '/aloha/template_files/Makefile_F', write_dir+'/makefile')
@@ -1079,6 +1438,20 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
             cp(MG5DIR + '/aloha/template_files/aloha_functions_loop.f', 
                                                  write_dir+'/aloha_functions.f')
             aloha_model.loop_mode = False
+        elif npwave>0:
+            cp(MG5DIR + '/aloha/template_files/Makefile_F_dual', write_dir+'/makefile')
+            content = []
+            with open(write_dir+'/makefile', 'r') as f:
+                for line in f.readlines():
+                    content.append(line.replace('__npwave__',str(npwave)))
+            with open(write_dir+'/makefile', 'w') as f:
+                for line in content:
+                    f.write(line)
+            cp(MG5DIR + '/aloha/template_files/aloha_functions_dual.f',
+                                                 write_dir+'/aloha_functions.f')
+            cp(MG5DIR + '/aloha/template_files/dual_variables.f',
+                                                 write_dir+'/dual_variables.f')
+            aloha_model.dual_mode = True
         else:
             if aloha.unitary_gauge !=3:
                 cp(MG5DIR + '/aloha/template_files/aloha_functions.f', 
@@ -1252,12 +1625,16 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         rows in chunks of size n."""
 
         if not matrix_element.get('color_matrix'):
-            return ["DATA Denom/1/", "DATA CF/1/"]
+            if matrix_element.get_nonia() > 0:
+                # colour-forbidden Fock state: the matrix element has to vanish
+                return ["DATA %(proc_prefix)sDenom/1/", "DATA %(proc_prefix)sCF/0/"]
+            # unchanged for everything else: a single trivial colour structure
+            return ["DATA %(proc_prefix)sDenom/1/", "DATA %(proc_prefix)sCF/1/"]
 
         ret_list = []
         my_cs = color.ColorString()
         denominator = max(matrix_element.get('color_matrix').get_line_denominators())
-        ret_list.append("DATA Denom/%i/" % denominator)
+        ret_list.append("DATA %%(proc_prefix)sDenom/%(denom)i/" % {'denom':denominator})
 
         cf_index = 0
         col_basis = matrix_element.get('color_matrix')._col_basis1
@@ -1272,11 +1649,11 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
             for k in range(min_k, len(num_list), n):
                 chunk = num_list[k:k+n]
                 if is_asym:
-                    ret_list.append("DATA (CF(i,%3r),i=%3r,%3r) /%s/" % \
+                    ret_list.append("DATA (%%(proc_prefix)sCF(i,%3r),i=%3r,%3r) /%s/" % \
                                     (index+1, k + 1, k+len(chunk),
                                      ','.join([("%i" % (int(i))) for i in chunk])))  
                 else: 
-                    ret_list.append("DATA (CF(i),i=%3r,%3r) /%s/" % \
+                    ret_list.append("DATA (%%(proc_prefix)sCF(i),i=%3r,%3r) /%s/" % \
                                     (cf_index+1, cf_index + len(chunk),
                                      ','.join([("%i" % ((1 if (k==index and pos==0) else 2)*int(i))) for pos,i in enumerate(chunk)])))
                 cf_index += len(chunk)
@@ -1288,7 +1665,6 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
 
     def get_den_factor_line(self, matrix_element):
         """Return the denominator factor line for this matrix element"""
-
         return "DATA IDEN/%2r/" % \
                matrix_element.get_denominator_factor()
 
@@ -1345,7 +1721,10 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
                 continue
 
             # List of True or False 
-            bool_list = [(i + 1 in diag_jamp[num_diag]) for i in range(colamps)]
+            try:
+                bool_list = [(i + 1 in diag_jamp[num_diag]) for i in range(colamps)]
+            except:
+                bool_list = [False] * colamps
             # Add line
             ret_list.append("DATA(icolamp(i,%d,%d),i=1,%d)/%s/" % \
                                 (iconfig+1, num_matrix_element, colamps,
@@ -1414,9 +1793,14 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
                 line = "AMP2(%(num)d)=AMP2(%(num)d)+" % \
                        {"num": (config_to_diag_dict[config][0] + 1)}
 
-                amp = "+".join(["AMP(%(num)d)" % {"num": a.get('number')} for a in \
-                                  sum([diagrams[idiag].get('amplitudes') for \
-                                       idiag in config_to_diag_dict[config]], [])])
+                if aloha.dual_mode:
+                    amp = "+".join(["AMP(%(num)d)%%COMP(2**NPWAVE-1)" % {"num": a.get('number')} for a in \
+                                    sum([diagrams[idiag].get('amplitudes') for \
+                                        idiag in config_to_diag_dict[config]], [])])
+                else:
+                    amp = "+".join(["AMP(%(num)d)" % {"num": a.get('number')} for a in \
+                                    sum([diagrams[idiag].get('amplitudes') for \
+                                        idiag in config_to_diag_dict[config]], [])])
                 
                 # Not using \sum |M|^2 anymore since this creates troubles
                 # when ckm is not diagonal due to the JIM mechanism.
@@ -1495,7 +1879,7 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
 
 
     def get_JAMP_lines_split_order(self, col_amps, split_order_amps, 
-          split_order_names=None, JAMP_format="JAMP(%s,{0})", AMP_format="AMP(%s)"):
+          split_order_names=None, JAMP_format="JAMP(%s,{0})", AMP_format="AMP(%s)", AMP_format_addon=""):
         """Return the JAMP = sum(fermionfactor * AMP(i)) lines from col_amps 
         defined as a matrix element or directly as a color_amplitudes dictionary.
         The split_order_amps specifies the group of amplitudes sharing the same
@@ -1562,15 +1946,16 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
             if self.opt['export_format'] in ['madloop_matchbox']:
                 res_list.extend(self.get_JAMP_lines(col_amps_order,
                                    JAMP_format=JAMP_format.format(str(i+1)),
+                                   AMP_format=AMP_format+AMP_format_addon,
                                    JAMP_formatLC="LN"+JAMP_format.format(str(i+1)))[0])
             else:
                 toadd, nb_tmp = self.get_JAMP_lines(col_amps_order,
+                                   AMP_format=AMP_format+AMP_format_addon,
                                    JAMP_format=JAMP_format.format(str(i+1)))
                 res_list.extend(toadd)
                 max_tmp = max(max_tmp, nb_tmp)         
 
         return res_list, max_tmp
-
 
     def get_JAMP_lines(self, col_amps, JAMP_format="JAMP(%s)", AMP_format="AMP(%s)", 
                        split=-1):
@@ -1634,14 +2019,14 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
                     else:
                         all_element[(i+1, amp_number)] += value
                     if common_factor:
-                        res = (res + "%s" + AMP_format) % \
+                        res = res + ("%s" + AMP_format) % \
                                                    (self.coeff(coefficient[0],
                                                    coefficient[1] / abs(coefficient[1]),
                                                    coefficient[2],
                                                    coefficient[3]),
                                                    str(amp_number))
                     else:
-                        res = (res + "%s" + AMP_format) % (self.coeff(coefficient[0],
+                        res = res + ("%s" + AMP_format) % (self.coeff(coefficient[0],
                                                    coefficient[1],
                                                    coefficient[2],
                                                    coefficient[3]),
@@ -1687,10 +2072,11 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
                     return "%id0/%id0" % (frac.numerator, frac.denominator)
             elif frac.real == frac:
                 #misc.sprint(frac.real, frac)
-                return ('%.15e' % frac.real).replace('e','d')
+                # +0.0 drops the sign of negative zeros, which depends on the python version
+                return ('%.15e' % (frac.real + 0.0)).replace('e','d')
                 #str(float(frac.real)).replace('e','d')
             else:
-                return ('(%.15e,%.15e)' % (frac.real, frac.imag)).replace('e','d')
+                return ('(%.15e,%.15e)' % (frac.real + 0.0, frac.imag + 0.0)).replace('e','d')
                 #str(frac).replace('e','d').replace('j','*imag1')
                 
         
@@ -1706,17 +2092,17 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
                 amp2 = "TMP_JAMP(%d)" % -amp2
             
             if frac not in  [1., -1]:
-                res_list.append(' TMP_JAMP(%d) = %s + (%s) * %s ! used %d times' % (i,amp1, format(frac), amp2, nb))                
+                res_list.append((' TMP_JAMP(%d) = %s + (%s) * %s ! used %d times' % (i,amp1, format(frac), amp2, nb)))
             elif frac == 1.:
-                res_list.append(' TMP_JAMP(%d) = %s +  %s ! used %d times' % (i,amp1, amp2, nb))  
+                res_list.append((' TMP_JAMP(%d) = %s +  %s ! used %d times' % (i,amp1, amp2, nb)))
             else:
-                res_list.append(' TMP_JAMP(%d) = %s - %s ! used %d times' % (i,amp1, amp2, nb))  
+                res_list.append((' TMP_JAMP(%d) = %s - %s ! used %d times' % (i,amp1, amp2, nb)))
 
         jamp_res = collections.defaultdict(list)
         max_jamp=0
         for (jamp, var), factor in new_mat.items():
             if var > 0:
-                name = AMP_format % var
+                name = (AMP_format % var)
             else:
                 name = "TMP_JAMP(%d)" % -var
             if factor not in [1.]:
@@ -1843,13 +2229,14 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         if vector:
             pdf_definition_lines_vec = ""
             pdf_data_lines_vec = ""
-            pdf_lines = """ NB_WARP_USED = VECSIZE_USED / WARP_SIZE
+            nb_warp_lines = """ NB_WARP_USED = VECSIZE_USED / WARP_SIZE
         IF( NB_WARP_USED * WARP_SIZE .NE. VECSIZE_USED ) THEN
         WRITE(*,*) 'ERROR: NB_WARP_USED * WARP_SIZE .NE. VECSIZE_USED',
      &    NB_WARP_USED, WARP_SIZE, VECSIZE_USED
         STOP
         ENDIF
-
+"""
+            pdf_lines = nb_warp_lines + """
         DO CURR_WARP=1, NB_WARP_USED
         IF(IMIRROR_VEC(CURR_WARP).EQ.1)THEN
           IB(1) = 1
@@ -1864,7 +2251,15 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
 
 
 
-        if ninitial == 1:
+        if ninitial == 1 and vector:
+            # no PDF: same weight for all the events of the vector
+            pdf_lines = nb_warp_lines + "ALL_PD(0,:) = 0d0\nIPROC = 0\n"
+            for i, proc in enumerate(processes):
+                process_line = proc.base_string()
+                pdf_lines = pdf_lines + "IPROC=IPROC+1 ! " + process_line
+                pdf_lines = pdf_lines + "\nALL_PD(IPROC,:)=1d0\n"
+                pdf_lines = pdf_lines + "ALL_PD(0,:)=ALL_PD(0,:)+ALL_PD(IPROC,:)\n"
+        elif ninitial == 1:
             pdf_lines = "PD(0) = 0d0\nIPROC = 0\n"
             for i, proc in enumerate(processes):
                 process_line = proc.base_string()
@@ -2103,6 +2498,10 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         particle_dict = matrix_element.get('processes')[0].get('model').\
                         get('particle_dict')
 
+        (nexternal, ninitial) = matrix_element.get_nexternal_ninitial()
+        nonia = matrix_element.get_nonia()
+        npwave = matrix_element.get_npwave()
+
         for iconf, configs in enumerate(s_and_t_channels):
             for vertex in configs[0] + configs[1][:-1]:
                 leg = vertex.get('legs')[-1]
@@ -2126,12 +2525,13 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
 
                     pow_part = 1 + int(particle.is_boson())
 
-                lines.append("prmass(%d,%d)  = %s" % \
-                             (leg.get('number'), iconf + 1, mass))
-                lines.append("prwidth(%d,%d) = %s" % \
-                             (leg.get('number'), iconf + 1, width))
-                lines.append("pow(%d,%d) = %d" % \
-                             (leg.get('number'), iconf + 1, pow_part))
+                if (nonia == 0) or (-leg.get('number') <= nexternal):
+                    lines.append("prmass(%d,%d)  = %s" % \
+                                 (leg.get('number'), iconf + 1, mass))
+                    lines.append("prwidth(%d,%d) = %s" % \
+                                 (leg.get('number'), iconf + 1, width))
+                    lines.append("pow(%d,%d) = %d" % \
+                                 (leg.get('number'), iconf + 1, pow_part))
 
         # Write the file
         writer.writelines(lines)
@@ -2279,6 +2679,274 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         return s_and_t_channels
 
     #===========================================================================
+    # export the onia files
+    #===========================================================================
+    def export_onia_files(self, matrix_elements):
+        """Configure the files/link of the process according to the model"""
+
+        contains_onia = False
+        if isinstance(matrix_elements, group_subprocs.SubProcessGroupList):
+            for matrix_element in matrix_elements:
+                for me in matrix_element.get('matrix_elements'):
+                    if me.get_nonia() > 0:
+                        contains_onia = True
+                        break
+                if contains_onia:
+                    break
+
+        if contains_onia:
+
+            (onia_info, onia_ids) = self.get_onia_info(matrix_elements)
+
+            self.create_onia_card(onia_info)
+
+            filename = pjoin(self.dir_path, 'Source', 'MODEL', 'ldme.inc')
+            self.write_ldme_file(writers.FortranWriter(filename),
+                         onia_ids)
+
+            filename = pjoin(self.dir_path, 'Source', 'MODEL', 'onia_read.inc')
+            self.write_onia_read(writers.FortranWriter(filename),
+                         onia_ids)
+
+            filename = pjoin(self.dir_path, 'Cards', 'ident_card.dat')
+            self.extend_ident_card(filename, onia_ids)
+
+            try:
+                if self.format == 'standalone':
+                    shutil.copy(pjoin(self.mgme_dir, 'madgraph', 'iolibs', 'template_files', 'check_sa_onia.f'),
+                            pjoin(self.dir_path, 'SubProcesses', 'check_sa.f'))
+            except:
+                pass
+
+        else:
+            filename = pjoin(self.dir_path, 'Source', 'MODEL', 'ldme.inc')
+            self.write_ldme_file(writers.FortranWriter(filename),
+                         [])
+
+            filename = pjoin(self.dir_path, 'Source', 'MODEL', 'onia_read.inc')
+            self.write_onia_read(writers.FortranWriter(filename),
+                         [])
+
+        # ldme.inc is included unconditionally by the templates (setcuts.f,
+        # driver.f, ...), so the (possibly empty) file has to be reachable from
+        # both Source and SubProcesses for onia and non-onia processes alike.
+        model_path = self.dir_path + '/Source/MODEL/'
+        ln(model_path + '/ldme.inc', self.dir_path + '/Source')
+        ln(model_path + '/ldme.inc', self.dir_path + '/SubProcesses')
+
+
+
+    def create_onia_card(self, onia_info):
+        """ """
+
+        shutil.copy(pjoin(self.mgme_dir, 'Template/Common/Cards/onia_card.dat'),
+                               pjoin(self.dir_path,'Cards'))
+
+        # create onia_card
+        for card in ['onia_card']:
+            if os.path.isfile(pjoin(self.dir_path, 'Cards',card + '.dat')):
+                try:
+                    with open(pjoin(self.dir_path, 'Cards',card + '_default.dat'), 'w') as f:
+                        with open(pjoin(self.dir_path, 'Cards',card + '.dat'),'r') as source:
+                            shutil.copyfileobj(source, f)
+                        f.write('#*********************************************************************\n')
+                        f.write('# Long distance matrix elements (LDME)                               *\n')
+                        f.write('#*********************************************************************\n')
+                        f.write('Block ldme\n')
+                        for onium_info in onia_info:
+                            f.write('   {id:7}  {value:.16f}   # LDME for {name}\n'.format(id=onium_info[0],name=onium_info[1],value=onium_info[3]))
+                        f.write('#*********************************************************************\n')
+                        f.write('# Masses                                                             *\n')
+                        f.write('#*********************************************************************\n')
+                        f.write('Block onium_mass\n')
+                        for onium_info in onia_info:
+                            f.write('   {id:7}  {value:.16f}   # mass for {name}\n'.format(id=onium_info[0],name=onium_info[1],value=onium_info[2]))
+                    shutil.copy(pjoin(self.dir_path, 'Cards',card + '_default.dat'),
+                                   pjoin(self.dir_path, 'Cards', card + '.dat'))
+                except IOError:
+                    logger.warning("Failed to copy " + card + ".dat to default")
+
+
+
+    def get_onia_info(self, matrix_elements):
+
+        info = []
+        for matrix_element in matrix_elements:
+            for me in matrix_element.get('matrix_elements'):
+                for proc in me.get('processes'):
+                    for leg in proc.get('legs'):
+                        if leg.get('onium'):
+                            info += [[abs(leg.get('onium').get('id')),leg.get('onium').get('name').replace('+','').replace('-',''),leg.get('onium').get('mass'),leg.get('onium').get('ldme')]]
+
+        info = sorted(info, key=lambda x: (x[0]))
+        for i in reversed(range(1,len(info))):
+            if info[i]==info[i-1]:
+                del info[i]
+
+        ids = [x[0] for x in info]
+
+        return info, ids
+
+
+
+    def write_ldme_file(self, writer, onia_ids):
+        """ write ldme.inc """
+
+        ldmes = ["LDME_%i"%(onium_id) for onium_id in onia_ids]
+        masses = ["mdl_M%i"%(onium_id) for onium_id in onia_ids]
+
+        lines = []
+        if onia_ids:
+            lines.append("DOUBLE PRECISION %s"% \
+                            (",".join(str(x) for x in ldmes)))
+            lines.append("DOUBLE PRECISION %s"% \
+                            (",".join(str(x) for x in masses)))
+            lines.append("COMMON/LDME/ %s"% \
+                            (",".join(str(x) for x in ldmes)))
+            lines.append("COMMON/ONIUM_MASS/ %s"% \
+                            (",".join(str(x) for x in masses)))
+
+        # Write the file
+        writer.writelines(lines)
+
+
+
+    def write_onia_read(self, writer, onia_ids):
+        """write onia_read.inc"""
+
+        lines = []
+        for onium_id in onia_ids:
+            lines.append("CALL LHA_GET_REAL(NONIA,ONIA,VALUE,'LDME_{id}',LDME_{id},1D0)".format(id=onium_id))
+
+        for onium_id in onia_ids:
+            lines.append("CALL LHA_GET_REAL(NONIA,ONIA,VALUE,'mdl_M{id}',mdl_M{id},-1D0)".format(id=onium_id))
+
+        # Write the file
+        writer.writelines(lines)
+
+
+
+    def extend_ident_card(self, card, onia_ids):
+        """append ldmes to ident_card.dat"""
+
+        if os.path.isfile(card):
+            with open(card, 'a') as f:
+                for onium_id in onia_ids:
+                    f.write("\nldme {id} LDME_{id}\n".format(id=onium_id))
+
+                for onium_id in onia_ids:
+                    f.write("\nonium_mass {id} mdl_M{id}\n".format(id=onium_id))
+
+        else:
+            raise MadGraph5Error("LDMEs cannot be added to 'ident_card.dat'")
+
+
+
+    #===========================================================================
+    # Onia helper methods
+    #===========================================================================
+
+    def get_ldme_product(self, matrix_element):
+
+        onia = []
+        ldmes = []
+        for proc in matrix_element.get('processes'):
+            for leg in proc.get('legs'):
+                if leg.get('onium'):
+                    if leg.get('onium').get('index') not in onia:
+                        onia += [leg.get('onium').get('index')]
+                        ldmes += ['LDME_{id}'.format(id=abs(leg.get('onium').get('id')))]
+
+        ldme_product = '*'.join(ldmes)
+
+        return ldme_product
+
+
+    def get_ldme_perturbative(self, matrix_element):
+
+        ldmes = []
+        for proc in matrix_element.get('processes'):
+            onia = {}
+            for leg in proc.get('legs'):
+                if leg.get('onium'):
+                    # dileptionia have perturbative LDMEs
+                    if abs(leg.get('id')) in [11,13,15]:
+                        try:
+                            if onia[leg.get('onium').get('index')]:
+                                state = ''
+                                if (leg.get('onium').get('S')==0 and \
+                                    leg.get('onium').get('L')==0 and \
+                                    leg.get('onium').get('J')==0):
+                                    state = '1S0'
+                                elif (leg.get('onium').get('S')==1 and \
+                                    leg.get('onium').get('L')==0 and \
+                                    leg.get('onium').get('J')==1):
+                                    state = '3S1'
+                                elif (leg.get('onium').get('S')==0 and \
+                                    leg.get('onium').get('L')==1 and \
+                                    leg.get('onium').get('J')==1):
+                                    state = '1P1'
+                                elif (leg.get('onium').get('S')==1 and \
+                                    leg.get('onium').get('L')==1 and \
+                                    leg.get('onium').get('J')==0):
+                                    state = '3P0'
+                                elif (leg.get('onium').get('S')==1 and \
+                                    leg.get('onium').get('L')==1 and \
+                                    leg.get('onium').get('J')==1):
+                                    state = '3P1'
+                                elif (leg.get('onium').get('S')==1 and \
+                                    leg.get('onium').get('L')==1 and \
+                                    leg.get('onium').get('J')==2):
+                                    state = '3P2'
+                                id = abs((leg.get('onium').get('id')))
+                                particles = [onia[leg.get('onium').get('index')],abs(leg.get('id'))]
+                                ldmes.append((id,min(particles),max(particles),state,leg.get('onium').get('N')))
+                        except:
+                            onia[leg.get('onium').get('index')] = abs(leg.get('id'))
+
+        ldmes = sorted(list(set(ldmes)))
+        ldme_perturbative = ''
+        for ldme in ldmes:
+            alpha = 'ABS(GC_3)**2/16D0/ATAN(1D0)'
+            if ldme[1]==11:
+                mass1 = 'MDL_ME'
+            elif ldme[1]==13:
+                mass1 = 'MDL_MM'
+            elif ldme[1]==15:
+                mass1 = 'MDL_MTA'
+            if ldme[2]==11:
+                mass2 = 'MDL_ME'
+            elif ldme[2]==13:
+                mass2 = 'MDL_MM'
+            elif ldme[2]==15:
+                mass2 = 'MDL_MTA'
+
+            # dileptonia
+            # The perturbative LDME is multiplied by a factor Nc*N[C]=3*6 to undo the color normalization
+            # of the color projetion of the quarkonium color-singelt projector.
+            if ldme[3]=='1S0':
+                ldme_perturbative += 'LDME_{id} = 9D0*({alpha})**3/2D0/ATAN(1D0)*({mass1}*{mass2}/({mass1}+{mass2}))**3'.format(alpha=alpha,id=ldme[0],mass1=mass1,mass2=mass2)
+            elif ldme[3]=='3S1':
+                ldme_perturbative += 'LDME_{id} = 27D0*({alpha})**3/2D0/ATAN(1D0)*({mass1}*{mass2}/({mass1}+{mass2}))**3'.format(alpha=alpha,id=ldme[0],mass1=mass1,mass2=mass2)
+            elif (ldme[3]=='1P1' or ldme[3]=='3P1'):
+                ldme_perturbative += 'LDME_{id} = 9D0*({alpha})**5/2D0/ATAN(1D0)*({mass1}*{mass2}/({mass1}+{mass2}))**5'.format(alpha=alpha,id=ldme[0],mass1=mass1,mass2=mass2)
+            elif ldme[3]=='3P0':
+                ldme_perturbative += 'LDME_{id} = 3D0*({alpha})**5/2D0/ATAN(1D0)*({mass1}*{mass2}/({mass1}+{mass2}))**5'.format(alpha=alpha,id=ldme[0],mass1=mass1,mass2=mass2)
+            elif ldme[3]=='3P2':
+                ldme_perturbative += 'LDME_{id} = 15D0*({alpha})**5/2D0/ATAN(1D0)*({mass1}*{mass2}/({mass1}+{mass2}))**5'.format(alpha=alpha,id=ldme[0],mass1=mass1,mass2=mass2)
+
+            if ('S' in ldme[3] and ldme[4]>1):
+                ldme_perturbative += '/{n}D0\n'.format(n=ldme[4]**3)
+            elif ('P' in ldme[3] and ldme[4]>1):
+                ldme_perturbative += '*{num}D0/{den}D0\n'.format(num=ldme[4]**2-1,den=ldme[4]**5)
+            else:
+                ldme_perturbative += '\n'
+
+        return ldme_perturbative
+
+
+
+    #===========================================================================
     # Global helper methods
     #===========================================================================
 
@@ -2338,12 +3006,9 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         # Try to find the correct one.
         if default_compiler['f2py'] and misc.which(default_compiler['f2py']):
             f2py_compiler = default_compiler['f2py']
-        elif misc.which('f2py%d.%d' %(sys.version_info.major, sys.version_info.minor)):
-            f2py_compiler = 'f2py%d.%d' %(sys.version_info.major, sys.version_info.minor)
-        elif misc.which('f2py%d' %(sys.version_info.major)):
-            f2py_compiler = 'f2py%d' %(sys.version_info.major)            
-        elif misc.which('f2py'):
-            f2py_compiler = 'f2py'
+        elif misc.default_f2py():
+            # the f2py of the running Python (which imports the compiled module)
+            f2py_compiler = misc.default_f2py()
 
 
         to_replace = {'fortran': f77_compiler, 'f2py': f2py_compiler}
@@ -2415,9 +3080,18 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         try:
             common_run_interface.CommonRunCmd.update_make_opts_full(
                             make_opts, for_update)
-        except IOError:
+        except (IOError, OSError) as error:
             if root_dir == self.dir_path:
-                logger.info('Fail to set compiler. Trying to continue anyway.')            
+                # Do NOT continue: without DEFAULT_F_COMPILER make falls back to
+                # its builtin $(FC) (f77) and drops $(libext) and
+                # -ffixed-line-length-132 as well, so the build fails much later
+                # with column-72 errors in unrelated Fortran files.
+                raise MadGraph5Error(
+                    'Fail to set the fortran compiler in %s: %s' % (make_opts, error))
+            # For MG5DIR/Template this is only an optimisation, and a shared
+            # install is legitimately read-only.
+            logger.info('Fail to set compiler in %s. Trying to continue anyway.'
+                        % make_opts)
 
     def replace_make_opt_c_compiler(self, compiler, root_dir = ""):
         """Set CXX=compiler in Source/make_opts.
@@ -2454,9 +3128,14 @@ param_card.inc: ../Cards/param_card.dat\n\t../bin/madevent treatcards param\n'''
         try:
             common_run_interface.CommonRunCmd.update_make_opts_full(
                             make_opts, for_update)
-        except IOError:
+        except (IOError, OSError) as error:
             if root_dir == self.dir_path:
-                logger.info('Fail to set compiler. Trying to continue anyway.')  
+                # see replace_make_opt_f_compiler: silently keeping make's
+                # defaults only moves the failure somewhere unrecognisable.
+                raise MadGraph5Error(
+                    'Fail to set the c++ compiler in %s: %s' % (make_opts, error))
+            logger.info('Fail to set compiler in %s. Trying to continue anyway.'
+                        % make_opts)
     
         return
 
@@ -2485,6 +3164,33 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         
         self.prefix_info = {}
         ProcessExporterFortran.__init__(self, *args, **opts)
+
+    def zero_tchannel_width(self):
+        """True if the t-channel widths are set to zero (zerowidth_tchannel)
+        as in madevent: by default for the reweighting (standalone_rw) and
+        MadSpin (standalone_msP/msF) outputs, not for standalone. The output
+        option --zerowidth_tchannel=True/False overrides it (used by MadSpin
+        for its standalone outputs). Never for the loop outputs."""
+
+        export_format = self.opt['export_format']
+        if export_format not in ['standalone', 'standalone_rw',
+                                 'standalone_msP', 'standalone_msF']:
+            return False
+        output_options = self.opt.get('output_options') or {}
+        if 'zerowidth_tchannel' in output_options:
+            return banner_mod.ConfigFile.format_variable(
+                output_options['zerowidth_tchannel'], bool, 'zerowidth_tchannel')
+        return export_format != 'standalone'
+
+    # helper function for customise helas writter
+    def custom_helas_call(self, call, arg):
+        """Tag the propagator width with fk_ as madevent does, such that the
+        HelasCallWriter sets the t-channel widths to zero like in the generated
+        sample. The remaining tags are removed in write_matrix_element_v4."""
+
+        if arg['mass'] == '%(M)s,%(W)s,' and self.zero_tchannel_width():
+            arg['mass'] = '%(M)s,fk_%(W)s,'
+        return call, arg
 
     def copy_template(self, model):
         """Additional actions needed for setup of Template
@@ -2539,13 +3245,19 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
             shutil.copy(pjoin(self.mgme_dir, 'madgraph', 'iolibs', 'template_files', 'makefile_sa_f_sp'), 
                     pjoin(self.dir_path, 'SubProcesses', 'makefileP'))
         
-        if self.format == 'standalone':
-            shutil.copy(pjoin(self.mgme_dir, 'madgraph', 'iolibs', 'template_files', 'check_sa.f'), 
-                    pjoin(self.dir_path, 'SubProcesses', 'check_sa.f'))
+
                         
         # Add file in Source
-        shutil.copy(pjoin(temp_dir, 'Source', 'make_opts'), 
-                    pjoin(self.dir_path, 'Source'))   
+        # atomic_copy, not shutil.copy: the source is MG5DIR/Template/LO's
+        # make_opts, a file shared by every MG5aMC process using this
+        # installation and rewritten in place by each of them
+        # (set_fortran_compiler / set_cpp_compiler), so a plain read of it can
+        # come back empty. The destination is then compiled against. This is how
+        # a MadSpin decay-ME directory ends up with an empty
+        # madspin_me/Source/make_opts and a build that silently falls back to
+        # make's builtins.
+        misc.atomic_copy(pjoin(temp_dir, 'Source', 'make_opts'), 
+                         pjoin(self.dir_path, 'Source'))   
 
         # add the makefile 
         filename = pjoin(self.dir_path,'Source','makefile')
@@ -2624,9 +3336,30 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         logger.info("Running make for Source directory")
         try:
             misc.compile(cwd=source_dir, mode='fortran')
-        except:
-            misc.compile(arg=['../lib/libdhelas.a'], cwd=source_dir, mode='fortran')
-            misc.compile(arg=['../lib/libmodel.a'], cwd=source_dir, mode='fortran')
+        except Exception as error:
+            logger.warning(
+                "Running 'make' in %s failed; falling back to building "
+                "libdhelas and libmodel individually. This normally indicates "
+                "a problem in Source/makefile and should be reported. The "
+                "failure was:\n%s", source_dir, error)
+            try:
+                misc.compile(arg=['../lib/libdhelas.a'], cwd=source_dir, mode='fortran')
+                misc.compile(arg=['../lib/libmodel.a'], cwd=source_dir, mode='fortran')
+            except Exception as fallback_error:
+                # '../lib/libXXX.a' is only a valid target when the makefile was
+                # configured with the default static libext. When 'dynamic' is
+                # set (make_opts), libext is 'so'/'dylib', the makefile only
+                # knows about '../lib/libdhelas.$(libext)' and these two targets
+                # do not exist at all -- make then stops with
+                #     No rule to make target `../lib/libdhelas.a'
+                # Retry through the libext-agnostic phony targets that both
+                # Source/makefile templates provide before giving up, and
+                # re-raise the original error if that does not help either.
+                try:
+                    misc.compile(arg=['libdhelas'], cwd=source_dir, mode='fortran')
+                    misc.compile(arg=['libmodel'], cwd=source_dir, mode='fortran')
+                except Exception:
+                    raise fallback_error
 
     #===========================================================================
     # Create proc_card_mg5.dat for Standalone directory
@@ -2648,7 +3381,6 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         if history and os.path.isdir(pjoin(self.dir_path, 'Cards')):
             output_file = pjoin(self.dir_path, 'Cards', 'proc_card_mg5.dat')
             history.write(output_file)
-        
         ProcessExporterFortran.finalize(self, matrix_elements, 
                                              history, mg5options, flaglist)
         open(pjoin(self.dir_path,'__init__.py'),'w')
@@ -2680,11 +3412,10 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
             ff = open(pjoin(self.dir_path, 'SubProcesses', 'makefile'),'a')
             ff.write(text)
             ff.close()
-    
+
 
     def write_f2py_splitter(self):
         """write a function to call the correct matrix element"""
-
 
         template = open(pjoin(MG5DIR, 'madgraph', 'iolibs', 'template_files', self.f2py_matrix_splitter)).read()
         template2 = open(pjoin(MG5DIR, 'madgraph', 'iolibs', 'template_files', self.f2py_wrapper_all)).read()
@@ -2692,15 +3423,17 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         allids = list(self.prefix_info.keys())
         allprefix = [self.prefix_info[key][0] for key in allids]
         allncomb = [self.prefix_info[key][2] for key in allids]
+        alliden = [self.prefix_info[key][3] for key in allids] 
         min_nexternal = min([len(ids[0]) for ids in allids])
         max_nexternal = max([len(ids[0]) for ids in allids])
 
         info = []
-        for (key, pid), (prefix, tag, ncomb) in self.prefix_info.items():
+        for (key, pid), (prefix, tag, ncomb, iden) in self.prefix_info.items():
             info.append('#PY %s : %s # %s %s' % (tag, key, prefix, pid))
             
 
         text = []
+        
         for n_ext in range(min_nexternal, max_nexternal+1):
             current_id = [ids[0] for ids in allids if len(ids[0])==n_ext]
             current_pid = [ids[1] for ids in allids if len(ids[0])==n_ext]
@@ -2718,7 +3451,7 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
                     text.append( ' if(%s.and.(procid.le.0.or.procid.eq.%d)) then ! %i' % (condition, pid, ii))
                 else:
                     text.append( ' else if(%s.and.(procid.le.0.or.procid.eq.%d)) then ! %i' % (condition,pid,ii))
-                text.append(' call %ssmatrixhel(p, nhel, ans)' % self.prefix_info[(pdgs,pid)][0])
+                text.append(' call %s%%(fct_name)s' % self.prefix_info[(pdgs,pid)][0])
             text.append(' endif')
         #close the function
         if min_nexternal != max_nexternal:
@@ -2727,6 +3460,8 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         params = self.get_model_parameter(self.model)
         parameter_setup =[]
         for key, var in params.items():
+            if not key or not var:
+                continue
             parameter_setup.append('        CASE ("%s")\n          %s = value' 
                                    % (key, var))
 
@@ -2740,6 +3475,7 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         #nhel
         all_nhel_f2py = ' '
         all_nhel = ''
+        all_iden = ''
         nhel_template_f2py = """
         subroutine %(f2py_prefix)s%(prefix)sget_nhel_entry()
         integer %(prefix)snhel(%(next)s,%(ncombs)s)
@@ -2762,29 +3498,44 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
             f2py_prefix = 'f%s_' % self.opt['output_options']['prefixf2py']
 
         done_prefix = set()
-        for prefix, ids, ncomb in zip(allprefix, allids, allncomb):
+        for prefix, ids, ncomb, iden in zip(allprefix, allids, allncomb, alliden):
             if prefix in done_prefix:
                 continue
             done_prefix.add(prefix)
-            all_nhel += nhel_template % {'prefix': prefix, 'next': len(ids[0]), 'ncombs': ncomb,
-                                          'f2py_prefix': f2py_prefix}
-            all_nhel_f2py += nhel_template_f2py % {'prefix': prefix, 'next': len(ids[0]), 
-                                                   'ncombs': ncomb, 'f2py_prefix': f2py_prefix}
+            all_nhel += nhel_template % {'prefix': prefix, 
+                                         'next': len(ids[0]), 
+                                         'ncombs': ncomb,
+                                         'f2py_prefix': f2py_prefix}
+            all_nhel_f2py += nhel_template_f2py % {'prefix': prefix, 
+                                                   'next': len(ids[0]), 
+                                                   'ncombs': ncomb, 
+                                                   'f2py_prefix': f2py_prefix}
+        # Build IDENS entries ONCE per ME slot (must align 1-to-1 with get_pdg_order / allids).
+        all_iden = ''
+        for i, iden in enumerate(alliden, start=1):
+            all_iden += ' idens(%s) = %s \n' % (i, iden)
+        #misc.sprint(all_iden)
+
 
         formatting = {'python_information':'\n'.join(info), 
-                          'smatrixhel': '\n'.join(text),
+                          'smatrixhel': '\n'.join(text) % {'fct_name': 'smatrixhel(p, nhel, ans)'},
                           'maxpart': max_nexternal,
                           'nb_me': len(allids),
                           'pdgs': ','.join(str(pdg[i]) if i<len(pdg) else '0' 
                                            for i in range(max_nexternal) for (pdg,pid) in allids),
                           'prefix':'\',\''.join(allprefix),
                           'pids': ','.join(str(pid) for (pdg,pid) in allids),
+                          'inter_splitter': '\n'.join(text) % {'fct_name': 'GET_ALL_INTER(P, POS, N_CHANGING, ALLOW_HEL, N_COMB, INTER)'},
                           'parameter_setup': '\n'.join(parameter_setup),
                           'helreset_def' : '\n'.join(helreset_def),
                           'helreset_setup' : '\n'.join(helreset_setup),
                           'nhel': all_nhel,
-                          'f2py_prefix': f2py_prefix
+                          'f2py_prefix': f2py_prefix,
+                          'idens_value': all_iden,
+                          'density_splitter': '\n'.join(text) % {'fct_name': 'GET_DENSITY(P, POS, N_CHANGING, ALLOW_HEL, N_COMB, ALPHAS, SCALE2, INTER)'},
+                          
                           }
+
         formatting['lenprefix'] = len(formatting['prefix'])
         text = template % formatting
         fsock = writers.FortranWriter(pjoin(self.dir_path, 'SubProcesses', 'all_matrix.f'),'w')
@@ -2868,6 +3619,30 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         """Generate the Pxxxxx directory for a subprocess in MG4 standalone,
         including the necessary matrix.f and nexternal.inc files"""
 
+        # Helper
+        def compute_iden_from_pdgs(ids, ninitial, model):
+            """
+            Helper function to compute denominator factor
+            """
+            def nhel_from_particle(p):
+                spin = int(p.get('spin'))
+                # for massless vectors use 2 helicities not 3
+                mass = p.get('mass')
+                if spin == 3 and (mass == 'ZERO' or str(mass).upper() == 'ZERO'):
+                    return 2
+                return spin
+
+            def color_dim_from_particle(p):
+                # In UFO, color is typically 1, 3, -3, 8, ...
+                return abs(int(p.get('color')))
+
+            incoming = ids[:ninitial]
+            iden = 1
+            for pid in incoming:
+                p = model.get_particle(pid)
+                iden *= nhel_from_particle(p) * color_dim_from_particle(p)
+            return int(iden)
+        
         cwd = os.getcwd()
         # Create the directory PN_xx_xxxxx in the specified path
         dirpath = pjoin(self.dir_path, 'SubProcesses', \
@@ -2928,10 +3703,18 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
             else:
                 raise Exception('--prefix options supports only \'int\' and \'proc\'')
             ncomb = matrix_element.get_helicity_combinations()
+            #iden = matrix_element.get_denominator_factor() 
             for proc in matrix_element.get('processes'):
                 ids = [l.get('id') for l in proc.get('legs_with_decays')]
-                self.prefix_info[(tuple(ids), proc.get('id'))] = [proc_prefix, proc.get_tag(), ncomb]
+                iden = compute_iden_from_pdgs(ids, ninitial, self.model)
+                self.prefix_info[(tuple(ids), proc.get('id'))] = [proc_prefix, proc.get_tag(), ncomb, iden]
                 
+        if matrix_element.get_nonia()>0:
+            if matrix_element.get_npwave()>0:
+                self.matrix_file = 'matrix_standalone_v4_onia_pwave.inc'
+            else:
+                self.matrix_file = 'matrix_standalone_v4_onia.inc'
+            
         replace_dict = self.write_matrix_element_v4(
             writers.FortranWriter(filename),
             matrix_element,
@@ -2970,6 +3753,27 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         self.write_nexternal_file(writers.FortranWriter(filename),
                              nexternal, ninitial)
 
+        if matrix_element.get_nonia()>0:
+            filename = pjoin(dirpath, 'onia.inc')
+            self.write_onia_file(writers.FortranWriter(filename),
+                         matrix_element)
+
+            npwave = matrix_element.get_npwave()
+            if npwave>0:
+                helas_dir = pjoin(self.dir_path, 'Source', 'DHELAS')
+                try:
+                    helas_dir_copy = pjoin(self.dir_path, 'Source', 'DHELAS%s'%(npwave))
+                    cp(helas_dir,helas_dir_copy)
+                    filename = pjoin(helas_dir_copy, 'dual_opts.inc')
+                    self.write_dual_opts_file(writers.FortranWriter(filename),
+                                matrix_element)
+                except FileExistsError:
+                    pass
+
+            filename = pjoin(dirpath, 'pmassonia.inc')
+            self.write_pmassonia_file(writers.FortranWriter(filename),
+                         matrix_element)
+
         filename = pjoin(dirpath, 'pmass.inc')
         self.write_pmass_file(writers.FortranWriter(filename),
                          matrix_element)
@@ -2991,19 +3795,32 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
                          matrix_element.get('processes')[0].nice_string())
             plot.draw()
 
-        linkfiles = ['check_sa.f', 'coupl.inc']
 
-        if proc_prefix and os.path.exists(pjoin(dirpath, '..', 'check_sa.f')):
-            text = open(pjoin(dirpath, '..', 'check_sa.f')).read()
-            pat = re.compile('smatrix', re.I)
-            new_text, n  = re.subn(pat, '%ssmatrix' % proc_prefix, text)
-            with open(pjoin(dirpath, 'check_sa.f'),'w') as f:
-                f.write(new_text)
-            linkfiles.pop(0)
+        filename = pjoin(dirpath, 'check_sa.f')
+        self.write_check_sa(writers.FortranWriter(filename),
+                           matrix_element,
+                           proc_prefix=proc_prefix)        
 
+
+        linkfiles = ['coupl.inc']
+        if matrix_element.get_nonia()>0:
+            linkfiles += ['ldme.inc']
         for file in linkfiles:
             ln('../%s' % file, cwd=dirpath)
-        ln('../makefileP', name='makefile', cwd=dirpath)
+        if matrix_element.get_npwave()>0:
+            npwave = matrix_element.get_npwave()
+            path1 = pjoin(dirpath,'../makefileP')
+            path2 = pjoin(dirpath,'makefile')
+            with open(path1, "r") as f:
+                content = f.readlines()
+            with open(path2, "w") as f:
+                for line in content:
+                    l = line.replace('dhelas','dhelas%i'%npwave).replace('DHELAS','DHELAS%i'%npwave)
+                    f.write(l)
+                    if 'make_opts' in line:
+                        f.write('FFLAGS += -I../../Source/DHELAS%i\n'%npwave)
+        else:
+            ln('../makefileP', name='makefile', cwd=dirpath)
         # Return to original PWD
         #os.chdir(cwd)
 
@@ -3020,6 +3837,14 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
 
         path = pjoin(_file_path,'iolibs','template_files','madevent_makefile_source')
         set_of_lib = '$(LIBDIR)libdhelas.$(libext) $(LIBDIR)libmodel.$(libext)'
+        dual_libs = ''
+        dhelas_dual = ''
+        if hasattr(aloha, "npwave"):
+            for npwave in aloha.npwave:
+                if npwave > 0:
+                    dual_libs += ' $(LIBDIR)libdhelas%i.$(libext)'%npwave
+                    dhelas_dual += '\n$(LIBDIR)libdhelas%i.$(libext): DHELAS%i\n'%(npwave,npwave)
+                    dhelas_dual += '\tcd DHELAS%i; make; cd ..'%npwave
         model_line='''$(LIBDIR)libmodel.$(libext): MODEL\n\t cd MODEL; make\n'''
 
         if model['running_elements']:
@@ -3033,7 +3858,9 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
                        'additional_dsample': '',
                        'additional_dependencies':'',
                        'additional_clean':'',
-                       'running': running_line} 
+                       'running': running_line,
+                       'dual_libs': dual_libs,
+                       'dhelas_dual': dhelas_dual}
 
         text = open(path).read() % replace_dict
         
@@ -3049,7 +3876,6 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
                                 write=True, proc_prefix='', return_replace_dict=False):
         """Export a matrix element to a matrix.f file in MG4 standalone format
         if write is on False, just return the replace_dict and not write anything."""
-
 
         if not matrix_element.get('processes') or \
                not matrix_element.get('diagrams'):
@@ -3071,9 +3897,15 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         replace_dict = {'global_variable':'', 'amp2_lines':'',
                                        'proc_prefix':proc_prefix, 'proc_id':''}
 
-        # Extract helas calls
-        helas_calls = fortran_model.get_matrix_element_calls(\
+        # Extract helas calls (with the propagators of the --zerowidth_decay
+        # particles of this matrix element, if any, written with a zero width)
+        with misc.TMP_variable(fortran_model, 'zerowidth_pdgs',
+                               self.get_zerowidth_pdgs(matrix_element)):
+            helas_calls = fortran_model.get_matrix_element_calls(\
                     matrix_element)
+        if self.zero_tchannel_width():
+            # t-channel widths are already zeroed, no fake width in standalone
+            helas_calls = [call.replace(',fk_', ',') for call in helas_calls]
 
         replace_dict['helas_calls'] = "\n".join(helas_calls)
 
@@ -3113,6 +3945,7 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
         # Extract ncolor
         ncolor = max(1, len(matrix_element.get('color_basis')))
         replace_dict['ncolor'] = ncolor
+        replace_dict['ncolortriang'] = ncolor * (ncolor + 1) // 2
 
         replace_dict['hel_avg_factor'] = matrix_element.get_hel_avg_factor()
         replace_dict['beamone_helavgfactor'], replace_dict['beamtwo_helavgfactor'] =\
@@ -3120,7 +3953,7 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
 
         # Extract color data lines
         color_data_lines = self.get_color_data_lines(matrix_element)
-        replace_dict['color_data_lines'] = "\n".join(color_data_lines)
+        replace_dict['color_data_lines'] = "\n".join(color_data_lines) % {'proc_prefix': replace_dict['proc_prefix']}
 
         if self.opt['export_format']=='standalone_msP':
         # For MadSpin need to return the AMP2
@@ -3157,20 +3990,26 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
             sqamp_so = self.get_split_orders_lines(squared_orders,'SQSPLITORDERS')
             replace_dict['ampsplitorders']='\n'.join(amp_so)
             replace_dict['sqsplitorders']='\n'.join(sqamp_so)           
-            jamp_lines, nb_tmp_jamp = self.get_JAMP_lines_split_order(\
-                       matrix_element,amp_orders,split_order_names=split_orders)
+            # standalone_msP/msF templates declare JAMP as a 1D array and cannot
+            # handle split-order JAMP; fall back to the non-split-order generator.
+            if self.opt['export_format'] in ['standalone_msP', 'standalone_msF']:
+                jamp_lines, nb_tmp_jamp = self.get_JAMP_lines(matrix_element)
+            else:
+                jamp_lines, nb_tmp_jamp = self.get_JAMP_lines_split_order(\
+                           matrix_element,amp_orders,split_order_names=split_orders)
             replace_dict['nb_temp_jamp'] = nb_tmp_jamp
             # Now setup the array specifying what squared split order is chosen
             replace_dict['chosen_so_configs']=self.set_chosen_SO_index(
                               matrix_element.get('processes')[0],squared_orders)
-            
+
             # For convenience we also write the driver check_sa_splitOrders.f
             # that explicitely writes out the contribution from each squared order.
             # The original driver still works and is compiled with 'make' while
             # the splitOrders one is compiled with 'make check_sa_born_splitOrders'
-            check_sa_writer=writers.FortranWriter('check_sa_born_splitOrders.f')
-            self.write_check_sa_splitOrders(squared_orders,split_orders,
-              nexternal,ninitial,proc_prefix,check_sa_writer)
+            if self.opt['export_format'] not in ['standalone_msP', 'standalone_msF']:
+                check_sa_writer=writers.FortranWriter('check_sa_born_splitOrders.f')
+                self.write_check_sa_splitOrders(squared_orders,split_orders,
+                  nexternal,ninitial,proc_prefix,check_sa_writer)
 
         if write:
             writers.FortranWriter('nsqso_born.inc').writelines(
@@ -3178,9 +4017,24 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
                    PARAMETER (NSQSO_BORN=%d)"""%replace_dict['nSqAmpSplitOrders'])
             files.cp('nsqso_born.inc', '..')
 
+        matrix_template = self.matrix_template
+
+        if matrix_element.get_nonia()>0:
+            if not 'onia' in matrix_template:
+                if matrix_element.get_npwave()==0:
+                    matrix_template = matrix_template.replace('.inc','_onia.inc')
+                else:
+                    matrix_template = matrix_template.replace('.inc','_onia_pwave.inc')
+            replace_dict['helas_calls'] = replace_dict['helas_calls'].replace('P(0','P_ONIA(0')
+            replace_dict['helas_calls'] = replace_dict['helas_calls'].replace('NHEL(','NHEL_ONIA(')
+            replace_dict['helas_calls'] = replace_dict['helas_calls'].replace('IC(','IC_ONIA(')
+            ldme_product = self.get_ldme_product(matrix_element)
+            ldme_perturbative = self.get_ldme_perturbative(matrix_element)
+            replace_dict['ldme_perturbative'] = ldme_perturbative
+            replace_dict['ldme_product'] = ldme_product
+
         replace_dict['jamp_lines'] = '\n'.join(jamp_lines)    
 
-        matrix_template = self.matrix_template
         if self.opt['export_format']=='standalone_msP' :
             matrix_template = 'matrix_standalone_msP_v4.inc'
         elif self.opt['export_format']=='standalone_msF':
@@ -3223,6 +4077,91 @@ class ProcessExporterFortranSA(ProcessExporterFortran):
             replace_dict['return_value'] = len([call for call in helas_calls if call.find('#') != 0])
             return replace_dict # for subclass update
 
+    def get_zerowidth_pdgs(self, matrix_element):
+        """The |pdg| whose propagators are written with a zero width in this
+        matrix element, from the output option --zerowidth_decay=, which is
+        either True/False or a list <pdg>,<pdg>,...
+
+        A particle is zeroed in a process where it is an external leg: in a
+        2 > N process where it is in the final state, and in a 1 > N process
+        (a decay) where it is the decaying particle -- and only then, so that
+        the decay of one particle keeps the width of any other particle it
+        propagates (the W of t > e+ ve b). True takes every such particle (in
+        a decay: the decaying particle), a list only those listed, False or
+        an empty list none. This is what MadSpin's pole approximation needs
+        for its production (list) and decay (True) density matrices; the
+        param_card, and hence every other use of the width, is untouched.
+        """
+        option = self.cmd_options.get('zerowidth_decay')
+        if option is True or str(option).strip().lower() == 'true':
+            asked = None
+        elif not option or str(option).strip().lower() == 'false':
+            return frozenset()
+        else:
+            asked = set(abs(int(pid)) for pid in str(option).split(',')
+                        if pid.strip())
+        active = set()
+        for proc in matrix_element.get('processes'):
+            legs = proc.get('legs')
+            if proc.get_ninitial() == 1:
+                active.add(abs(legs[0].get('id')))
+            else:
+                active.update(abs(leg.get('id')) for leg in legs
+                              if leg.get('state'))
+        return frozenset(active if asked is None else active & asked)
+
+    #===========================================================================
+    # write_check_sa   
+    #===========================================================================
+    def write_check_sa(self, writer, matrix_element, proc_prefix=''):
+        
+        # set replace_dict like if no density matrix
+        replace_dict = {'prefix': proc_prefix,
+                        'use_density': '.false.',
+                        'dens_nchanging': 1,
+                        'dens_ncomb': 2,
+                    'dens_pos': 'if(nincoming.eq.2) then \n       POS(1) = 3 \n        else \n       POS(1) =1 \n        endif',
+                        'dens_allow_hel': 'ALLOW_HEL(1) = +1 \n       ALLOW_HEL(2) = -1'}
+
+        if 'density' in self.cmd_options:
+            replace_dict['use_density'] = '.true.'
+            changing = [int(i) for i in self.cmd_options['density'].split(',')]
+            replace_dict['dens_nchanging'] = len(changing)
+            replace_dict['dens_pos'] = '\n        '.join(
+                   ['POS(%s) = %i' % (i+1, pos) for i,pos in enumerate(changing)])
+            get_helicity_per_particle = matrix_element.get_helicity_per_particle()
+            changing_hels = [get_helicity_per_particle[pos-1] for pos in changing]
+            replace_dict['dens_ncomb'] = math.prod([len(hel) for hel in changing_hels])
+
+
+
+            i = 0 
+            replace_dict['dens_allow_hel'] = ''
+            for comb in  itertools.product(*changing_hels):
+                for h in comb:
+                    i += 1
+                    replace_dict['dens_allow_hel'] += ' ALLOW_HEL(%i) = %i\n       ' % (i, h)
+
+
+        # An onium process needs its own driver: its SMATRIX takes the
+        # reshuffled momenta as an extra argument, and the driver has to pull in
+        # the LDME/onium-mass common blocks (ldme.inc) that pmass.inc refers to.
+        template = 'check_sa.f'
+        if matrix_element.get_nonia() > 0:
+            template = 'check_sa_onia.f'
+
+        fsock =  open(pjoin(self.mgme_dir, 'madgraph', 'iolibs', 'template_files', template), 'r')
+        text = fsock.read()
+        fsock.close()
+        text = text % replace_dict
+        writer.write(text)
+        writer.close()
+
+
+
+    #===========================================================================
+    # write_check_sa_splitOrders
+    #===========================================================================
     def write_check_sa_splitOrders(self,squared_orders, split_orders, nexternal,
                                                 nincoming, proc_prefix, writer):
         """ Write out a more advanced version of the check_sa drivers that
@@ -3321,6 +4260,7 @@ class ProcessExporterFortranMatchBox(ProcessExporterFortranSA):
         pass
 
     def finalize(self, matrix_elements, history, mg5options, flaglist, second_exporter=None):
+
         try:
             misc.compile(cwd=pjoin(self.dir_path,'Source','MODEL'))
         except OSError:
@@ -3449,10 +4389,10 @@ class ProcessExporterFortranMW(ProcessExporterFortran):
     # convert_model
     #===========================================================================    
     def convert_model(self, model, wanted_lorentz = [], 
-                                                         wanted_couplings = []):
+                             wanted_couplings = [], **opts):
          
         super(ProcessExporterFortranMW,self).convert_model(model, 
-                                               wanted_lorentz, wanted_couplings)
+                                               wanted_lorentz, wanted_couplings, **opts)
          
         IGNORE_PATTERNS = ('*.pyc','*.dat','*.py~')
         try:
@@ -3530,7 +4470,11 @@ class ProcessExporterFortranMW(ProcessExporterFortran):
         2) Adding the definition of cut_bw at the file.
         """
         
-        template = open(pjoin(MG5DIR,'Template','LO','SubProcesses','cuts.f'))
+        template = open(pjoin(MG5DIR,'Template','LO','SubProcesses','cuts.f')).read()
+        # MW does not link to_cuts.inc, so inline it
+        to_cuts = open(pjoin(MG5DIR,'Template','LO','SubProcesses','to_cuts.inc')).read()
+        template = template.replace("      include 'to_cuts.inc'\n", to_cuts)
+        template = template.splitlines(True)
         
         text = StringIO()
         #1) remove all dependencies in ickkw >1:
@@ -3794,6 +4738,8 @@ class ProcessExporterFortranMW(ProcessExporterFortran):
         #ln(self.dir_path + '/Source/maxconfigs.inc', self.dir_path + '/SubProcesses', log=False)
 
         linkfiles = ['driver.f', 'cuts.f', 'initialization.f','gen_ps.f', 'makefile', 'coupl.inc','madweight_param.inc', 'run.inc', 'setscales.f', 'genps.inc']
+        if matrix_element.get_nonia()>0:
+            linkfiles += ['ldme.inc']
 
         for file in linkfiles:
             ln('../%s' % file, starting_dir=cwd)
@@ -3844,6 +4790,7 @@ class ProcessExporterFortranMW(ProcessExporterFortran):
         # Extract number of external particles
         (nexternal, ninitial) = matrix_element.get_nexternal_ninitial()
         replace_dict['nexternal'] = nexternal
+        replace_dict['nincoming'] = ninitial
 
         # Extract ncomb
         ncomb = matrix_element.get_helicity_combinations()
@@ -3869,10 +4816,11 @@ class ProcessExporterFortranMW(ProcessExporterFortran):
         # Extract ncolor
         ncolor = max(1, len(matrix_element.get('color_basis')))
         replace_dict['ncolor'] = ncolor
+        replace_dict['proc_prefix'] = '' # Not used in MW
 
         # Extract color data lines
         color_data_lines = self.get_color_data_lines(matrix_element)
-        replace_dict['color_data_lines'] = "\n".join(color_data_lines)
+        replace_dict['color_data_lines'] = "\n".join(color_data_lines) % {'proc_prefix': replace_dict['proc_prefix']}
 
         # Extract helas calls
         helas_calls = fortran_model.get_matrix_element_calls(\
@@ -4222,7 +5170,6 @@ class ProcessExporterFortranME(ProcessExporterFortran):
 
         if opt and isinstance(opt['output_options'], dict) and \
                                        'vector_size' in opt['output_options']:
-            misc.sprint(opt['output_options']['vector_size'])
             self.opt['vector_size'] = banner_mod.ConfigFile.format_variable(
                   opt['output_options']['vector_size'], int, 'vector_size')
         else:
@@ -4337,10 +5284,10 @@ class ProcessExporterFortranME(ProcessExporterFortran):
  
  
     def convert_model(self, model, wanted_lorentz = [], 
-                                                         wanted_couplings = []):
+                            wanted_couplings = [], **opts):
          
         super(ProcessExporterFortranME,self).convert_model(model, 
-                                               wanted_lorentz, wanted_couplings)
+                                               wanted_lorentz, wanted_couplings, **opts)
          
         IGNORE_PATTERNS = ('*.pyc','*.dat','*.py~')
         try:
@@ -4428,6 +5375,7 @@ class ProcessExporterFortranME(ProcessExporterFortran):
         
         # Extract number of external particles
         (nexternal, ninitial) = matrix_element.get_nexternal_ninitial()
+        nonia = matrix_element.get_nonia()
 
         # Add the driver.f 
         ncomb = matrix_element.get_helicity_combinations()
@@ -4473,7 +5421,7 @@ class ProcessExporterFortranME(ProcessExporterFortran):
 
         filename = pjoin(Ppath, 'decayBW.inc')
         self.write_decayBW_file(writers.FortranWriter(filename),
-                           s_and_t_channels)
+                           s_and_t_channels,nexternal,nonia)
 
         filename = pjoin(Ppath, 'dname.mg')
         self.write_dname_file(writers.FileWriter(filename),
@@ -4593,11 +5541,16 @@ class ProcessExporterFortranME(ProcessExporterFortran):
                      'setscales.f',
                      'sudakov.inc',
                      'symmetry.f',
+                     'to_cuts.inc',
+                     'to_forest.inc',
+                     'to_sprop.inc',
+                     'to_stot.inc',
                      'unwgt.f',
-                     'dummy_fct.f'
+                     'dummy_fct.f',
+                     'ldme.inc'
                      ]
 
-    def link_files_in_SubProcess(self, Ppath):
+    def link_files_in_SubProcess(self, Ppath, create_makefile = True):
         """ Create the necessary links in the P* directory path Ppath"""
         
         #import genps.inc and maxconfigs.inc into Subprocesses
@@ -4605,17 +5558,20 @@ class ProcessExporterFortranME(ProcessExporterFortran):
                                      self.dir_path + '/SubProcesses', log=False)
         ln(self.dir_path + '/Source/maxconfigs.inc',
                                      self.dir_path + '/SubProcesses', log=False)
+        ln(self.dir_path + '/Source/to_forest.inc',
+                                     self.dir_path + '/SubProcesses', log=False)
 
         linkfiles = self.link_Sub_files
 
         for file in linkfiles:
+            if 'makefile' in file and not create_makefile:
+                continue
             ln('../' + file , cwd=Ppath)    
 
 
     def finalize(self, matrix_elements, history, mg5options, flaglist, second_exporter=None):
         """Finalize ME v4 directory by creating jpeg diagrams, html
         pages,proc_card_mg5.dat and madevent.tar.gz."""
-        
 
         if second_exporter:
             self.has_second_exporter = second_exporter
@@ -4806,6 +5762,15 @@ class ProcessExporterFortranME(ProcessExporterFortran):
 
         replace_dict['helas_calls'] = "\n".join(helas_calls)
 
+        if matrix_element.get_nonia()>0:
+            replace_dict['helas_calls'] = replace_dict['helas_calls'].replace('P(0','P_ONIA(0')
+            replace_dict['helas_calls'] = replace_dict['helas_calls'].replace('NHEL(','NHEL_ONIA(')
+            replace_dict['helas_calls'] = replace_dict['helas_calls'].replace('IC(','IC_ONIA(')
+            ldme_perturbative = self.get_ldme_perturbative(matrix_element)
+            ldme_product = self.get_ldme_product(matrix_element)
+            replace_dict['ldme_perturbative'] = ldme_perturbative
+            replace_dict['ldme_product'] = ldme_product
+
 
         #adding the support for the fake width (forbidding too small width)
         mass_width = matrix_element.get_all_mass_widths()
@@ -4891,7 +5856,7 @@ class ProcessExporterFortranME(ProcessExporterFortran):
 
         # Extract color data lines
         color_data_lines = self.get_color_data_lines(matrix_element)
-        replace_dict['color_data_lines'] = "\n".join(color_data_lines)
+        replace_dict['color_data_lines'] = "\n".join(color_data_lines) % {'proc_prefix': replace_dict['proc_prefix']}
 
 
         # Set the size of Wavefunction
@@ -4901,6 +5866,8 @@ class ProcessExporterFortranME(ProcessExporterFortran):
             replace_dict['wavefunctionsize'] = 6
             if hasattr(self.model, '_curr_gauge') and self.model._curr_gauge == 'FD':
                 replace_dict['wavefunctionsize'] = 7
+            if aloha.dual_mode:
+                replace_dict['wavefunctionsize'] = 8
 
         # Extract amp2 lines
         amp2_lines = self.get_amp2_lines(matrix_element, config_map, replace_dict)
@@ -4938,19 +5905,27 @@ class ProcessExporterFortranME(ProcessExporterFortran):
 
         # Extract JAMP lines
         # If no split_orders then artificiall add one entry called 'ALL_ORDERS'
-        jamp_lines, nb_temp = self.get_JAMP_lines_split_order(\
-                             matrix_element,amp_orders,split_order_names=
-                        split_orders if len(split_orders)>0 else ['ALL_ORDERS'])
+        if aloha.dual_mode:
+            jamp_lines, nb_temp = self.get_JAMP_lines_split_order(\
+                                matrix_element,amp_orders,
+                                AMP_format_addon= "%%COMP(2**NPWAVE-1)",
+                                split_order_names=split_orders if len(split_orders)>0 else ['ALL_ORDERS'])
+        else:
+            jamp_lines, nb_temp = self.get_JAMP_lines_split_order(\
+                                matrix_element,amp_orders,
+                                split_order_names=split_orders if len(split_orders)>0 else ['ALL_ORDERS'])
         replace_dict['jamp_lines'] = '\n'.join(jamp_lines)
         replace_dict['nb_temp_jamp'] = nb_temp
 
         if self.beam_polarization == [True, True]:
             replace_dict['beam_polarization'] = """
                          DO JJ=1,nincoming
+c NB_SPIN_STATE_IN/2 avoids a double counting
+c of an explicit polarisation in the process
                IF(POL(JJ).NE.1d0.AND.NHEL(JJ,I).EQ.INT(SIGN(1d0,POL(JJ)))) THEN
-                 T=T*ABS(POL(JJ))
+                 T=T*ABS(POL(JJ))*NB_SPIN_STATE_IN(JJ)/2d0
                ELSE IF(POL(JJ).NE.1d0)THEN
-                 T=T*(2d0-ABS(POL(JJ)))
+                 T=T*(2d0-ABS(POL(JJ)))*NB_SPIN_STATE_IN(JJ)/2d0
                ENDIF
              ENDDO
             """
@@ -4960,17 +5935,21 @@ class ProcessExporterFortranME(ProcessExporterFortran):
                 if self.beam_polarization[i]:
                     replace_dict['beam_polarization'] = """
                                    ! handling only one beam polarization here. Second beam can be handle via the pdf.
+c NB_SPIN_STATE_IN/2 avoids a double counting
+c of an explicit polarisation in the process
                                    IF(POL(%(bid)i).NE.1d0.AND.NHEL(%(bid)i,I).EQ.INT(SIGN(1d0,POL(%(bid)i)))) THEN
-                 T=T*ABS(POL(%(bid)i))
+                 T=T*ABS(POL(%(bid)i))*NB_SPIN_STATE_IN(%(bid)i)/2d0
                ELSE IF(POL(%(bid)i).NE.1d0)THEN
-                 T=T*(2d0-ABS(POL(%(bid)i)))
+                 T=T*(2d0-ABS(POL(%(bid)i)))*NB_SPIN_STATE_IN(%(bid)i)/2d0
                ENDIF """ % {'bid': i+1}
 
-
-
+        if aloha.dual_mode:
+            tmpl = self.matrix_file.replace('.inc','_pwave.inc')
+        else:
+            tmpl = self.matrix_file
 
         replace_dict['template_file'] = pjoin(_file_path, \
-                          'iolibs/template_files/%s' % self.matrix_file)
+                          'iolibs/template_files/%s' % tmpl)
         replace_dict['template_file2'] = pjoin(_file_path, \
                           'iolibs/template_files/split_orders_helping_functions.inc')      
         
@@ -5105,7 +6084,9 @@ class ProcessExporterFortranME(ProcessExporterFortran):
             replace_dict['define_subdiag_lines'] = "INTEGER IB(2)"
             replace_dict['cutsdone'] = "      cutsdone=.false.\n       cutspassed=.false."
             replace_dict['get_channel'] = "MAPCONFIG(ICONFIG)"
-            replace_dict['get_channel_vec'] = " channel  = MAPCONFIG(ICONFIG)"
+            replace_dict['get_channel_vec'] = """
+            CHANNELS(IVEC) = MAPCONFIG(ICONFIG)
+            channel = CHANNELS(IVEC)"""
             # need to extract get_helicities/select color from the group template file
             text = open(pjoin(MG5DIR, 'madgraph', 'iolibs', 'template_files', 'super_auto_dsig_group_v4.inc')).read()
             color_hel_text = writers.FortranWriter.get_routine(text, ['select_color', 'get_helicities'])
@@ -5174,6 +6155,29 @@ class ProcessExporterFortranME(ProcessExporterFortran):
         integer iwarp
         return 
         end
+
+        SUBROUTINE STORE_GROUPING_CHOICE(IWARP)
+        integer iwarp
+        return
+        end
+
+        SUBROUTINE SELECT_GROUPING_VEC(IMIRROR_VEC, IPROC, ICONF_VEC, WGT, VECSIZE_USED)
+        implicit none
+        include '../../Source/vector.inc'
+        integer imirror_vec(*)
+        integer iproc
+        integer iconf_vec(*)
+        double precision WGT(*)
+        integer VECSIZE_USED
+        integer iw
+c       single process and no mirror (dsample uses imirror_vec for the cuts)
+        iproc = 1
+        do iw=1, VECSIZE_USED/WARP_SIZE
+           iconf_vec(iw) = 1
+           imirror_vec(iw) = 1
+        enddo
+        return
+        end
         
         
         """
@@ -5224,6 +6228,14 @@ class ProcessExporterFortranME(ProcessExporterFortran):
                            for me in matrix_elements], []))
         particle_ids = sorted(list(wf_ids.union(leg_ids)))
 
+        onium_legs = []
+        for me in matrix_elements:
+            for proc in me.get('processes'):
+                for leg in proc.get('legs'):
+                    if leg.get('onium'):
+                        onium_legs.append((leg.get('onium').get('id'),leg.get('onium').get('C')))
+        onium_legs = sorted(list(set(onium_legs)))
+
         lines = """function get_color(ipdg)
         implicit none
         integer get_color, ipdg
@@ -5238,6 +6250,11 @@ class ProcessExporterFortranME(ProcessExporterFortran):
             get_color=%d
             return
             """ % (part_id, model.get_particle(part_id).get_color())
+        for (part_id,part_color) in onium_legs:
+            lines += """else if(ipdg.eq.%d)then
+            get_color=%d
+            return
+            """ % (part_id, part_color)
         # Dummy particle for multiparticle vertices with pdg given by
         # first code not in the model
         lines += """else if(ipdg.eq.%d)then
@@ -5552,6 +6569,139 @@ c           This is dummy particle used in multiparticle vertices
 
         lines.append("#used fake id")
         lines.append("data fake_id/%d/" %new_pdg)
+
+        # Write the file
+        writer.writelines(lines)
+
+        return s_and_t_channels, nqcd_list
+
+
+
+    #===========================================================================
+    # write_configs_file_from_diagrams
+    #===========================================================================
+    def write_configs_file_from_onia_diagrams(self, writer, configs, mapconfigs,
+                                         nexternal, ninitial, model,
+                                         onia_pairs=None):
+        """Write the actual configs.inc file.
+
+        configs is the diagrams corresponding to configs (each
+        diagrams is a list of corresponding diagrams for all
+        subprocesses, with None if there is no corresponding diagrams
+        for a given process).
+        mapconfigs gives the diagram number for each config.
+
+        For s-channels, we need to output one PDG for each subprocess in
+        the subprocess group, in order to be able to pick the right
+        one for multiprocesses."""
+
+        lines = []
+
+        s_and_t_channels = []
+
+        nqcd_list = []
+
+        vert_list = [max([d for d in config if d][0].get_vertex_leg_numbers()) \
+                       for config in configs if [d for d in config if d][0].\
+                                                  get_vertex_leg_numbers()!=[]]
+        minvert = min(vert_list) if vert_list!=[] else 0
+
+        # Number of subprocesses
+        nsubprocs = len(configs[0])
+
+        nconfigs = 0
+
+        new_pdg = model.get_first_non_pdg()
+
+        for iconfig, helas_diags in enumerate(configs):
+            if any([vert > minvert for vert in
+                    [d for d in helas_diags if d][0].get_vertex_leg_numbers()]):
+                # Only 3-vertices allowed in configs.inc
+                continue
+            nconfigs += 1
+
+            # Need s- and t-channels for all subprocesses, including
+            # those that don't contribute to this config
+            empty_verts = []
+            stchannels = []
+            for h in helas_diags:
+                if h:
+                    # get_s_and_t_channels gives vertices starting from
+                    # final state external particles and working inwards
+                    stchannels.append(h.get('amplitudes')[0].\
+                                      get_s_and_t_channels(ninitial, model,
+                                                           new_pdg))
+                else:
+                    stchannels.append((empty_verts, None))
+
+
+            # For t-channels, just need the first non-empty one
+            tchannels = [t for s,t in stchannels if t != None][0]
+
+            # pass to ping-pong strategy for t-channel for 3 ore more T-channel
+            #  this is directly related to change in genps.f
+            tstrat = self.opt.get('t_strategy', 0)
+            if isinstance(self, madgraph.loop.loop_exporters.LoopInducedExporterMEGroup):
+                tstrat = 2
+            tchannels, tchannels_strategy = ProcessExporterFortranME.reorder_tchannels(tchannels, tstrat, self.model)
+
+            # For s_and_t_channels (to be used later) use only first config
+            s_and_t_channels.append([[s for s,t in stchannels if t != None][0],
+                                     tchannels, tchannels_strategy])
+
+            # Make sure empty_verts is same length as real vertices
+            if any([s for s,t in stchannels]):
+                empty_verts[:] = [None]*max([len(s) for s,t in stchannels])
+
+                # Reorganize s-channel vertices to get a list of all
+                # subprocesses for each vertex
+                schannels = list(zip(*[s for s,t in stchannels]))
+            else:
+                schannels = []
+
+            allchannels = schannels
+            if len(tchannels) > 1:
+                # Write out tchannels only if there are any non-trivial ones
+                allchannels = schannels + tchannels
+
+            # Write out propagators for s-channel and t-channel vertices
+
+            lines.append("# Diagram %d" % (mapconfigs[iconfig]))
+            # Correspondance between the config and the diagram = amp2
+            lines.append("data mapconfig(%d)/%d/" % (nconfigs,
+                                                     mapconfigs[iconfig]))
+            lines.append("data tstrategy(%d)/%d/" % (nconfigs, tchannels_strategy))
+            # Number of QCD couplings in this diagram
+            nqcd = 0
+            for h in helas_diags:
+                if h:
+                    try:
+                        nqcd = h.calculate_orders()['QCD']
+                    except KeyError:
+                        pass
+                    break
+                else:
+                    continue
+
+            nqcd_list.append(nqcd)
+
+            leg1 = nexternal
+            leg2 = nexternal-1
+            for i in range(1,nexternal-2):
+                lines.append("data (iforest(i,%d,%d),i=1,%d)/%s/" % \
+                             (-i, nconfigs, 2,
+                              ",".join([str(leg1),str(leg2)])))
+                lines.append("data (sprop(i,%d,%d),i=1,%d)/%s/" % \
+                              (-i, nconfigs, 1,
+                              ",".join([str(d) for d in [21]])))
+                lines.append("data tprid(%d,%d)/0/" % \
+                              (-i, nconfigs))
+                leg2 = leg2-1
+                leg1 = -i
+
+        # Write out number of configs
+        lines.append("# Number of configs")
+        lines.append("data mapconfig(0)/%d/" % nconfigs)
 
         # Write the file
         writer.writelines(lines)
@@ -5876,7 +7026,7 @@ c           This is dummy particle used in multiparticle vertices
     #===========================================================================
     # write_decayBW_file
     #===========================================================================
-    def write_decayBW_file(self, writer, s_and_t_channels):
+    def write_decayBW_file(self, writer, s_and_t_channels, nexternal, nonia):
         """Write the decayBW.inc file for MadEvent"""
 
         lines = []
@@ -5889,9 +7039,10 @@ c           This is dummy particle used in multiparticle vertices
                 # For the resulting leg, pick out whether it comes from
                 # decay or not, as given by the onshell flag
                 leg = vertex.get('legs')[-1]
-                lines.append("data gForceBW(%d,%d)/%s/" % \
-                             (leg.get('number'), iconf + 1,
-                              booldict[leg.get('onshell')]))
+                if (nonia == 0) or (-leg.get('number') < (nexternal-nonia)):
+                    lines.append("data gForceBW(%d,%d)/%s/" % \
+                                 (leg.get('number'), iconf + 1,
+                                  booldict[leg.get('onshell')]))
 
         # Write the file
         writer.writelines(lines)
@@ -5914,21 +7065,26 @@ c           This is dummy particle used in multiparticle vertices
     #===========================================================================
     # write_driver
     #===========================================================================
-    def write_driver(self, writer, ncomb, n_grouped_proc, v5=True):
+    def write_driver(self, writer, ncomb, n_grouped_proc, v5=True, onia=False):
         """Write the SubProcess/driver.f file for MG4"""
 
         path = pjoin(_file_path,'iolibs','template_files','madevent_driver.f')
         
         if self.model_name == 'mssm' or self.model_name.startswith('mssm-'):
-            card = 'Source/MODEL/MG5_param.dat'
+            param_card = 'Source/MODEL/MG5_param.dat'
         else:
-            card = 'param_card.dat'
+            param_card = 'param_card.dat'
+        if onia:
+            load_onia_card = 'call setonia("onia_card.dat")'
+        else:
+            load_onia_card = ''
         # Requiring each helicity configuration to be probed by 10 points for 
         # matrix element before using the resulting grid for MC over helicity
         # sampling.
         # We multiply this by 2 because each grouped subprocess is called at most
         # twice for each IMIRROR.
-        replace_dict = {'param_card_name':card, 
+        replace_dict = {'param_card_name':param_card,
+                        'load_onia_card':load_onia_card,
                         'ncomb':ncomb,
                         'hel_init_points':n_grouped_proc*10*2}
         if not v5:
@@ -6223,7 +7379,6 @@ class ProcessExporterFortranMEGroup(ProcessExporterFortranME):
                                       "subproc_group object not SubProcessGroup"
         
 
-
         if not self.model:
             self.model = subproc_group.get('matrix_elements')[0].\
                          get('processes')[0].get('model')
@@ -6259,7 +7414,15 @@ class ProcessExporterFortranMEGroup(ProcessExporterFortranME):
 
         matrix_elements = subproc_group.get('matrix_elements')
 
+        contains_onia = False
+        if matrix_elements[0].get_nonia()>0:
+            aloha.dual_mode = matrix_elements[0].get_npwave()
 
+            self.opt['hel_recycling'] = False
+            if not contains_onia:
+                if 'onia' not in self.matrix_file:
+                    self.matrix_file = self.matrix_file.replace('.inc',"_onia.inc")
+                contains_onia = True
 
         # Add the driver.f, all grouped ME's must share the same number of 
         # helicity configuration
@@ -6271,7 +7434,7 @@ class ProcessExporterFortranMEGroup(ProcessExporterFortranME):
 
         filename = 'driver.f'
         self.write_driver(writers.FortranWriter(filename),ncomb,
-                                  n_grouped_proc=len(matrix_elements), v5=self.opt['v5_model'])
+                                  n_grouped_proc=len(matrix_elements), v5=self.opt['v5_model'], onia=contains_onia)
 
         try:
             self.proc_characteristic['hel_recycling'] = self.opt['hel_recycling']
@@ -6371,6 +7534,7 @@ class ProcessExporterFortranMEGroup(ProcessExporterFortranME):
 
         # Extract number of external particles
         (nexternal, ninitial) = matrix_element.get_nexternal_ninitial()
+        nonia = matrix_element.get_nonia()
 
         # Generate a list of diagrams corresponding to each configuration
         # [[d1, d2, ...,dn],...] where 1,2,...,n is the subprocess number
@@ -6407,7 +7571,7 @@ class ProcessExporterFortranMEGroup(ProcessExporterFortranME):
 
         filename = 'decayBW.inc'
         self.write_decayBW_file(writers.FortranWriter(filename),
-                           s_and_t_channels)
+                           s_and_t_channels,nexternal,nonia)
 
         filename = 'dname.mg'
         self.write_dname_file(writers.FortranWriter(filename),
@@ -6453,6 +7617,27 @@ class ProcessExporterFortranMEGroup(ProcessExporterFortranME):
         self.write_pmass_file(writers.FortranWriter(filename),
                          matrix_element)
 
+        if matrix_element.get_nonia()>0:
+            filename = 'onia.inc'
+            self.write_onia_file(writers.FortranWriter(filename),
+                             matrix_element)
+
+            npwave = matrix_element.get_npwave()
+            if npwave>0:
+                helas_dir = pjoin(self.dir_path, 'Source', 'DHELAS')
+                try:
+                    helas_dir_copy = pjoin(self.dir_path, 'Source', 'DHELAS%s'%(npwave))
+                    cp(helas_dir,helas_dir_copy)
+                    filename = pjoin(helas_dir_copy, 'dual_opts.inc')
+                    self.write_dual_opts_file(writers.FortranWriter(filename),
+                                matrix_element)
+                except FileExistsError:
+                    pass
+
+            filename = 'pmassonia.inc'
+            self.write_pmassonia_file(writers.FortranWriter(filename),
+                         matrix_element)
+
         filename = 'props.inc'
         self.write_props_file(writers.FortranWriter(filename),
                          matrix_element,
@@ -6491,7 +7676,22 @@ class ProcessExporterFortranMEGroup(ProcessExporterFortranME):
         # Generate jpgs -> pass in make_html
         #os.system(pjoin('..', '..', 'bin', 'gen_jpeg-pl'))
 
-        self.link_files_in_SubProcess(pjoin(pathdir,subprocdir))
+
+        if matrix_element.get_npwave()>0:
+            npwave = matrix_element.get_npwave()
+            path1 = pjoin(pathdir,'makefile')
+            path2 = pjoin(pathdir,subprocdir,'makefile')
+            with open(path1, "r") as f:
+                content = f.readlines()
+            with open(path2, "w") as f:
+                for line in content:
+                    l = line.replace('dhelas','dhelas%i'%npwave).replace('DHELAS','DHELAS%i'%npwave)
+                    f.write(l)
+                    if 'make_opts' in line:
+                        f.write('MATRIX_FLAG += -I../../Source/DHELAS%i\n'%npwave)
+            self.link_files_in_SubProcess(pjoin(pathdir,subprocdir), False)
+        else:
+            self.link_files_in_SubProcess(pjoin(pathdir,subprocdir))
 
         #import nexternal/leshouch in Source
         ln('nexternal.inc', '../../Source', log=False)
@@ -6808,8 +8008,16 @@ class ProcessExporterFortranMEGroup(ProcessExporterFortranME):
 
         # Extract number of external particles
         (nexternal, ninitial) = subproc_group.get_nexternal_ninitial()
+        onia_pairs = matrix_elements[0].get_onia_pairs()
 
-        return len(diagrams), \
+        if onia_pairs:
+            return len(diagrams), \
+               self.write_configs_file_from_onia_diagrams(writer, diagrams,
+                                                config_numbers,
+                                                nexternal, ninitial,
+                                                     model,onia_pairs)
+        else:
+            return len(diagrams), \
                self.write_configs_file_from_diagrams(writer, diagrams,
                                                 config_numbers,
                                                 nexternal, ninitial,
@@ -6899,7 +8107,7 @@ class UFO_model_to_mg4(object):
         self.dir_path = output_path
         
         self.opt = {'complex_mass': False, 'export_format': 'madevent', 'mp':True,
-                        'loop_induced': False}
+                        'loop_induced': False, 'onia': False}
         if opt:
             self.opt.update(opt)
             
@@ -6915,7 +8123,6 @@ class UFO_model_to_mg4(object):
             vector_size = self.opt['output_options']['vector_size']
             self.vector_size = banner_mod.ConfigFile.format_variable(vector_size, int, 'vector_size')
         except KeyError as error:
-            misc.sprint(error)
             self.vector_size = 0
 
         try:
@@ -7159,8 +8366,7 @@ class UFO_model_to_mg4(object):
         """Copy the standard files for the fortran model."""
         
         #copy the library files
-        file_to_link = ['formats.inc', \
-                        'rw_para.f', 'testprog.f']
+        file_to_link = ['formats.inc', 'rw_para.f', 'testprog.f']
     
         for filename in file_to_link:
             cp( MG5DIR + '/models/template_files/fortran/' + filename, \
@@ -7200,6 +8406,10 @@ class UFO_model_to_mg4(object):
             load_card = ''
             lha_read_filename='lha_read.f'
             updateloop_default = '.false.'
+
+        if self.opt['onia']:
+            cp( MG5DIR + '/models/template_files/fortran/rw_onia.f', \
+                                       os.path.join(self.dir_path,'rw_onia.f'))
             
         cp( MG5DIR + '/models/template_files/fortran/' + lha_read_filename, \
                                        os.path.join(self.dir_path,'lha_read.f'))
@@ -7272,7 +8482,9 @@ C
                 double precision MU_R, all_mu_r%(vec)s
                 common/rscale/ MU_R, all_mu_r
 
-                """   % {'vec': ('' if not self.vector_size else '(1)' if self.vector_size<=1 else '(VECSIZE_MEMMAX)')}
+                """   % {'vec': ('' if not self.vector_size else '(VECSIZE_MEMMAX)')}
+                # NB: always VECSIZE_MEMMAX (as for the coupling arrays) since the
+                #     vector_size can be changed at run time (run_card) after the output
                 ###   % {'vec': ("(VECSIZE_MEMMAX)" if self.vector_size else '')}
                 ###   % {'vec': ("(%i)" % max(1,self.vector_size) if self.vector_size else '')}
 
@@ -9628,6 +10840,8 @@ c         segments from -DABS(tiny*Ga) to Ga
         
         fsock = self.open('makeinc.inc', comment='#')
         text = 'MODEL = couplings.o lha_read.o printout.o rw_para.o'
+        if self.opt['onia']:
+            text += ' rw_onia.o'
         text += ' model_functions.o '
         
         if self.opt['export_format'].startswith('standalone'):
@@ -10194,6 +11408,8 @@ class ProcessExporterFortranMWGroup(ProcessExporterFortranMW):
         #os.system(os.path.join('..', '..', 'bin', 'gen_jpeg-pl'))
 
         linkfiles = ['driver.f', 'cuts.f', 'initialization.f','gen_ps.f', 'makefile', 'coupl.inc','madweight_param.inc', 'run.inc', 'setscales.f', 'dummy_fct.f']
+        if matrix_element.get_nonia()>0:
+            linkfiles += ['ldme.inc']
 
         for file in linkfiles:
             ln('../%s' % file, cwd=Ppath)
@@ -10351,6 +11567,3 @@ class ProcessExporterFortranMWGroup(ProcessExporterFortranMW):
         writer.writelines(all_lines)
 
         return True
-
-
-    
