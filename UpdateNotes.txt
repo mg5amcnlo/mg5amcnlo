@@ -1,8 +1,9 @@
     Update notes for MadGraph5_aMC@NLO (in reverse time order)
 
 ANNOUNCEMENT: 
-   The 2.9.X LONG TERM STABLE version is now at end of life for bug fixing/support since December 2025.
-   A new LTS (based on the current 3.5.X) is starting now and will act as the stable release for the coming years.
+    MadGraph7 is released: 2612.27381
+    Long Term Stable 3.5.x will be supported up to December 2027
+    3.8.x version will be supported up to February 2027
 
 3.8.2 (31/12/26):
     OM: f2py: when f2py_compiler is not set, use the f2py of the Python running MG5aMC
